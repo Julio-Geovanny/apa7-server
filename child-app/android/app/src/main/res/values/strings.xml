@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">APA 7 Formateo Automático</string>
+    <string name="title_activity_main">APA 7 Formateo Automático</string>
+    <string name="package_name">com.apa7.formatter</string>
+    <string name="custom_url_scheme">com.apa7.formatter</string>
+</resources>

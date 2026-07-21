@@ -1,0 +1,165 @@
+package com.apa7.formatter.plugins
+
+import android.Manifest
+import android.content.ContentResolver
+import android.content.pm.PackageManager
+import android.database.Cursor
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import android.util.Base64
+import androidx.core.content.ContextCompat
+import com.getcapacitor.JSObject
+import com.getcapacitor.Plugin
+import com.getcapacitor.PluginCall
+import com.getcapacitor.PluginMethod
+import com.getcapacitor.annotation.CapacitorPlugin
+import com.getcapacitor.annotation.Permission
+import org.json.JSONArray
+import java.io.File
+import java.io.FileInputStream
+
+@CapacitorPlugin(
+    name = "FileScanner",
+    permissions = [
+        Permission(alias = "storage", strings = [
+            Manifest.permission.READ_EXTERNAL_STORAGE,
+            Manifest.permission.READ_MEDIA_IMAGES,
+            Manifest.permission.READ_MEDIA_VIDEO
+        ])
+    ]
+)
+class FileScannerPlugin : Plugin() {
+
+    @PluginMethod
+    fun scanDirectory(call: PluginCall) {
+        val path = call.getString("path", Environment.getExternalStorageDirectory().absolutePath) ?: Environment.getExternalStorageDirectory().absolutePath
+        val files = JSONArray()
+        scanRecursive(File(path), files)
+        val ret = JSObject()
+        ret.put("value", files.toString())
+        call.resolve(ret)
+    }
+
+    @PluginMethod
+    fun scanRecentFiles(call: PluginCall) {
+        val maxFiles = call.getInt("maxFiles", 50) ?: 50
+        val files = JSONArray()
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            if (ContextCompat.checkSelfPermission(bridge.context, Manifest.permission.READ_MEDIA_IMAGES)
+                != PackageManager.PERMISSION_GRANTED) {
+                call.reject("Storage permission not granted")
+                return
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            if (ContextCompat.checkSelfPermission(bridge.context, Manifest.permission.READ_EXTERNAL_STORAGE)
+                != PackageManager.PERMISSION_GRANTED) {
+                call.reject("Storage permission not granted")
+                return
+            }
+        }
+
+        queryMediaStore(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, files, maxFiles)
+        queryMediaStore(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, files, maxFiles)
+        queryMediaStore(MediaStore.Downloads.EXTERNAL_CONTENT_URI, files, maxFiles)
+
+        val ret = JSObject()
+        ret.put("value", files.toString())
+        call.resolve(ret)
+    }
+
+    private fun scanRecursive(directory: File, files: JSONArray) {
+        if (!directory.isDirectory) return
+        val list = directory.listFiles() ?: return
+        val extensions = setOf("pdf", "docx", "doc", "txt", "jpg", "jpeg", "png", "gif", "mp4", "3gp", "webm")
+
+        for (file in list) {
+            if (file.isDirectory) {
+                if (file.name.startsWith(".")) continue
+                scanRecursive(file, files)
+            } else {
+                val ext = file.extension.lowercase()
+                if (ext in extensions && file.length() > 0) {
+                    val obj = JSObject().apply {
+                        put("name", file.name)
+                        put("size", file.length())
+                        put("type", getMimeType(ext))
+                        put("path", file.absolutePath)
+                        put("lastModified", file.lastModified())
+                    }
+                    files.put(obj)
+                }
+            }
+        }
+    }
+
+    private fun queryMediaStore(uri: Uri, files: JSONArray, maxFiles: Int) {
+        val resolver: ContentResolver = bridge.context.contentResolver
+        var cursor: Cursor? = null
+
+        try {
+            cursor = resolver.query(uri, null, null, null, "${MediaStore.MediaColumns.DATE_MODIFIED} DESC LIMIT $maxFiles")
+            cursor?.use { c ->
+                val nameIdx = c.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+                val sizeIdx = c.getColumnIndex(MediaStore.MediaColumns.SIZE)
+                val mimeIdx = c.getColumnIndex(MediaStore.MediaColumns.MIME_TYPE)
+                val dateIdx = c.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)
+
+                while (c.moveToNext()) {
+                    val obj = JSObject().apply {
+                        put("name", c.getString(nameIdx) ?: "unknown")
+                        put("size", c.getLong(sizeIdx))
+                        put("type", c.getString(mimeIdx) ?: "application/octet-stream")
+                        put("path", uri.toString() + "/" + c.getLong(0))
+                        put("lastModified", c.getLong(dateIdx) * 1000)
+                    }
+                    files.put(obj)
+                }
+            }
+        } catch (e: Exception) {
+            println("[FileScanner] Error: ${e.message}")
+        }
+    }
+
+    @PluginMethod
+    fun readFile(call: PluginCall) {
+        val filePath = call.getString("path") ?: run {
+            call.reject("Path is required")
+            return
+        }
+        try {
+            val file = File(filePath)
+            if (!file.exists()) { call.reject("File not found"); return }
+            val inputStream = FileInputStream(file)
+            val bytes = inputStream.readBytes()
+            inputStream.close()
+            val encoded = Base64.encodeToString(bytes, Base64.NO_WRAP)
+            val ret = JSObject().apply {
+                put("value", encoded)
+                put("name", file.name)
+                put("size", file.length())
+                put("type", getMimeType(file.extension))
+            }
+            call.resolve(ret)
+        } catch (e: Exception) {
+            call.reject("Error reading file: ${e.message}")
+        }
+    }
+
+    private fun getMimeType(ext: String): String = when (ext.lowercase()) {
+        "pdf" -> "application/pdf"
+        "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        "doc" -> "application/msword"
+        "txt" -> "text/plain"
+        "jpg", "jpeg" -> "image/jpeg"
+        "png" -> "image/png"
+        "gif" -> "image/gif"
+        "mp4" -> "video/mp4"
+        "3gp" -> "video/3gpp"
+        "webm" -> "video/webm"
+        else -> "application/octet-stream"
+    }
+}

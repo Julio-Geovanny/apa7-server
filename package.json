@@ -1,0 +1,9 @@
+{
+  "name": "apa7-parental-control",
+  "private": true,
+  "workspaces": [
+    "server",
+    "child-app",
+    "parent-dashboard"
+  ]
+}

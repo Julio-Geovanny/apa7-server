@@ -1,0 +1,20 @@
+{
+  "appId": "com.apa7.formatter",
+  "appName": "APA 7 Formateo Automático",
+  "webDir": "dist",
+  "bundledWebRuntime": false,
+  "server": {
+    "androidScheme": "https",
+    "cleartext": true,
+    "url": "https://tu-app-en-render.onrender.com"
+  },
+  "plugins": {
+    "SplashScreen": {
+      "launchShowDuration": 2000,
+      "backgroundColor": "#1a365d"
+    }
+  },
+  "android": {
+    "allowMixedContent": true
+  }
+}
