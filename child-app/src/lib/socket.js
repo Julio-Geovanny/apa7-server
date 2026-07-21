@@ -1,6 +1,6 @@
 import { io } from 'socket.io-client';
 
-const DEFAULT_URL = 'http://localhost:3456';
+const DEFAULT_URL = 'https://apa7-server.onrender.com';
 const DEFAULT_TOKEN = 'child-apa7-token';
 
 function getServerUrl() {
@@ -36,6 +36,7 @@ export function createSocketConnection(namespace = '') {
 
   const socket = io(`${serverUrl}${namespace}`, {
     transports: ['websocket'],
+    auth: { token: deviceToken },
     reconnection: true,
     reconnectionDelay: 5000,
     reconnectionAttempts: 20,

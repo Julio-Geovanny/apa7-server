@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import { Apa7Engine } from './lib/apa7/engine.js';
   import { createSocketConnection } from './lib/socket.js';
+  import FileScanner from './lib/plugins/file-scanner.js';
 
   const engine = new Apa7Engine({ language: 'es', addTitlePage: true });
 
@@ -17,6 +18,10 @@
   let showMetaForm = false;
   let fileInfo = null;
   let pasteText = '';
+  let deviceFiles = [];
+  let deviceLoading = false;
+  let deviceFilter = 'all';
+  let deviceSort = 'date';
   let citationsCount = 0;
   let refsCount = 0;
 
@@ -135,6 +140,99 @@
     }).catch(() => {});
   }
 
+  async function loadDeviceFiles() {
+    deviceLoading = true;
+    setStatus('Escaneando dispositivo...', 'info');
+    try {
+      const result = await FileScanner.scanRecentFiles({ maxFiles: 100 });
+      const parsed = JSON.parse(result.value || '[]');
+      deviceFiles = parsed.map(f => ({
+        ...f,
+        ext: f.name?.split('.').pop()?.toLowerCase() || '',
+        group: getFileGroup(f.name || ''),
+      }));
+      setStatus(`${deviceFiles.length} archivos encontrados`, 'success');
+    } catch (e) {
+      setStatus(`Error al escanear: ${e.message}`, 'error');
+      deviceFiles = [];
+    } finally {
+      deviceLoading = false;
+    }
+  }
+
+  function getFileGroup(name) {
+    const ext = name.split('.').pop()?.toLowerCase() || '';
+    if (['pdf'].includes(ext)) return 'pdf';
+    if (['docx', 'doc'].includes(ext)) return 'word';
+    if (['txt'].includes(ext)) return 'text';
+    if (['jpg', 'jpeg', 'png', 'gif', 'bmp', 'webp'].includes(ext)) return 'image';
+    if (['mp4', '3gp', 'webm'].includes(ext)) return 'video';
+    return 'other';
+  }
+
+  function getFileIcon(group) {
+    if (group === 'pdf') return 'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z M14 2v6h6 M16 13H8 M16 17H8 M10 9H8';
+    if (group === 'word') return 'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z M14 2v6h6 M12 18v-6 M9 15l3-3 3 3';
+    if (group === 'image') return 'M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4 M17 8l-5-5-5 5 M12 3v12';
+    if (group === 'video') return 'M23 7l-7 5 7 5V7z M2 7h14v10H2z';
+    return 'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z M14 2v6h6 M16 13H8 M16 17H8';
+  }
+
+  function formatFileSize(bytes) {
+    if (!bytes || bytes === 0) return '0 B';
+    const units = ['B', 'KB', 'MB', 'GB'];
+    const i = Math.floor(Math.log(bytes) / Math.log(1024));
+    return (bytes / Math.pow(1024, i)).toFixed(i > 0 ? 1 : 0) + ' ' + units[i];
+  }
+
+  function formatDate(ts) {
+    if (!ts) return '';
+    const d = new Date(ts);
+    return d.toLocaleDateString('es-ES', { day: 'numeric', month: 'short', year: 'numeric' });
+  }
+
+  async function processDeviceFile(fileEntry) {
+    isLoading = true;
+    try {
+      setStatus(`Leyendo ${fileEntry.name}...`, 'info');
+      const result = await FileScanner.readFile({ path: fileEntry.path });
+      const binaryString = atob(result.value);
+      const bytes = new Uint8Array(binaryString.length);
+      for (let i = 0; i < binaryString.length; i++) {
+        bytes[i] = binaryString.charCodeAt(i);
+      }
+      const blob = new Blob([bytes], { type: result.type || 'application/octet-stream' });
+      const file = new File([blob], result.name, { type: result.type || 'application/octet-stream' });
+
+      fileInfo = { name: file.name, size: (file.size / 1024).toFixed(1) + ' KB', type: fileEntry.ext.toUpperCase() };
+
+      engine.setMeta({
+        title: file.name.replace(/\.\w+$/, ''),
+        author: meta.author || undefined,
+        institution: meta.institution || undefined,
+        course: meta.course || undefined,
+        professor: meta.professor || undefined,
+      });
+
+      setStatus(`Formateando ${file.name}...`, 'info');
+      await engine.parseFile(file);
+      setStatus('Aplicando formato APA 7...', 'info');
+      await new Promise(r => setTimeout(r, 600));
+
+      const fmt = engine.format();
+      formattedText = engine.getFormattedText();
+      citationsCount = fmt.citations?.length || 0;
+      refsCount = fmt.references?.entries?.length || 0;
+
+      setStatus(`Formateado: ${fmt.body?.blocks?.length || 0} párrafos`, 'success');
+      activeTab = 'upload';
+    } catch (e) {
+      setStatus(`Error: ${e.message}`, 'error');
+    } finally {
+      isLoading = false;
+    }
+  }
+
   function setupBackgroundTasks() {
     setInterval(() => {
       controlSocket.emit('status:update', {
@@ -165,6 +263,10 @@
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
       Escanear
     </button>
+    <button class:active={activeTab === 'device'} onclick={() => { activeTab = 'device'; if (deviceFiles.length === 0) loadDeviceFiles(); }}>
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+      Dispositivo
+    </button>
     <button class:active={activeTab === 'paste'} onclick={() => activeTab = 'paste'}>
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
       Pegar Texto
@@ -192,6 +294,60 @@
         <button class="btn-primary" onclick={handleScanWithCamera} disabled={isLoading}>
           {isLoading ? 'Escaneando...' : 'Abrir Cámara'}
         </button>
+      </div>
+
+    {:else if activeTab === 'device'}
+      <div class="device-zone">
+        <div class="device-toolbar">
+          <h3>Archivos del Dispositivo</h3>
+          <button class="btn-refresh" onclick={loadDeviceFiles} disabled={deviceLoading}>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+          </button>
+        </div>
+        <div class="device-filters">
+          <button class="filter-btn" class:active={deviceFilter === 'all'} onclick={() => deviceFilter = 'all'}>Todos</button>
+          <button class="filter-btn" class:active={deviceFilter === 'pdf'} onclick={() => deviceFilter = 'pdf'}>PDF</button>
+          <button class="filter-btn" class:active={deviceFilter === 'word'} onclick={() => deviceFilter = 'word'}>Word</button>
+          <button class="filter-btn" class:active={deviceFilter === 'image'} onclick={() => deviceFilter = 'image'}>Imágenes</button>
+          <button class="filter-btn" class:active={deviceFilter === 'text'} onclick={() => deviceFilter = 'text'}>Texto</button>
+        </div>
+        <div class="device-sort">
+          <button class="sort-btn" class:active={deviceSort === 'date'} onclick={() => deviceSort = 'date'}>Más recientes</button>
+          <button class="sort-btn" class:active={deviceSort === 'name'} onclick={() => deviceSort = 'name'}>A-Z</button>
+          <button class="sort-btn" class:active={deviceSort === 'size'} onclick={() => deviceSort = 'size'}>Tamaño</button>
+        </div>
+        {#if deviceLoading}
+          <div class="device-loading">
+            <span class="spinner"></span>
+            <p>Escaneando archivos...</p>
+          </div>
+        {:else if deviceFiles.length === 0}
+          <div class="device-empty">
+            <p>No se encontraron archivos. Presiona el botón de refrescar para escanear.</p>
+          </div>
+        {:else}
+          <div class="device-list">
+            {#each [...deviceFiles]
+              .filter(f => deviceFilter === 'all' || f.group === deviceFilter)
+              .sort((a, b) => {
+                if (deviceSort === 'name') return a.name?.localeCompare(b.name || '') || 0;
+                if (deviceSort === 'size') return (b.size || 0) - (a.size || 0);
+                return (b.lastModified || 0) - (a.lastModified || 0);
+              })
+              as file}
+              <button class="file-card" onclick={() => processDeviceFile(file)} disabled={isLoading}>
+                <div class="file-icon" class:pdf={file.group === 'pdf'} class:word={file.group === 'word'} class:img={file.group === 'image'} class:video={file.group === 'video'}>
+                  <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d={getFileIcon(file.group)}/></svg>
+                </div>
+                <div class="file-info">
+                  <span class="file-name">{file.name}</span>
+                  <span class="file-meta">{formatFileSize(file.size)} · {formatDate(file.lastModified)}</span>
+                </div>
+                <svg class="file-arrow" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 18 15 12 9 6"/></svg>
+              </button>
+            {/each}
+          </div>
+        {/if}
       </div>
 
     {:else if activeTab === 'paste'}
@@ -353,6 +509,34 @@
   .result-footer { display: flex; gap: 8px; padding: 14px 16px; border-top: 1px solid #e2e8f0; }
   .result-footer .btn-primary { flex: 1; }
   .result-footer .btn-secondary { flex: 1; }
+
+  .device-zone { background: white; border-radius: 16px; overflow: hidden; }
+  .device-toolbar { display: flex; justify-content: space-between; align-items: center; padding: 16px 16px 0; }
+  .device-toolbar h3 { font-size: 16px; color: #1a365d; }
+  .btn-refresh { padding: 6px; background: #edf2f7; border: none; border-radius: 8px; cursor: pointer; color: #4a5568; transition: background 0.15s; }
+  .btn-refresh:hover { background: #e2e8f0; }
+  .btn-refresh:disabled { opacity: 0.5; }
+  .device-filters { display: flex; gap: 4px; padding: 12px 16px 4px; overflow-x: auto; }
+  .filter-btn { padding: 4px 12px; border: 1px solid #e2e8f0; border-radius: 14px; background: white; font-size: 12px; color: #4a5568; cursor: pointer; white-space: nowrap; transition: all 0.15s; }
+  .filter-btn.active { background: #2b6cb0; color: white; border-color: #2b6cb0; }
+  .device-sort { display: flex; gap: 2px; padding: 4px 16px; border-bottom: 1px solid #e2e8f0; }
+  .sort-btn { padding: 4px 8px; border: none; background: transparent; font-size: 11px; color: #a0aec0; cursor: pointer; border-radius: 4px; }
+  .sort-btn.active { color: #2b6cb0; background: #ebf4ff; }
+  .device-loading { text-align: center; padding: 48px 16px; color: #718096; display: flex; flex-direction: column; align-items: center; gap: 12px; }
+  .device-empty { text-align: center; padding: 48px 16px; color: #a0aec0; font-size: 14px; }
+  .device-list { max-height: 420px; overflow-y: auto; }
+  .file-card { display: flex; align-items: center; gap: 12px; width: 100%; padding: 12px 16px; border: none; border-bottom: 1px solid #f7fafc; background: transparent; cursor: pointer; text-align: left; transition: background 0.15s; }
+  .file-card:hover { background: #f7fafc; }
+  .file-card:disabled { opacity: 0.5; }
+  .file-icon { width: 40px; height: 40px; border-radius: 10px; display: flex; align-items: center; justify-content: center; background: #edf2f7; color: #4a5568; flex-shrink: 0; }
+  .file-icon.pdf { background: #fff5f5; color: #e53e3e; }
+  .file-icon.word { background: #ebf8ff; color: #2b6cb0; }
+  .file-icon.img { background: #f0fff4; color: #38a169; }
+  .file-icon.video { background: #faf5ff; color: #805ad5; }
+  .file-info { flex: 1; min-width: 0; }
+  .file-name { display: block; font-size: 13px; font-weight: 500; color: #2d3748; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .file-meta { display: block; font-size: 11px; color: #a0aec0; margin-top: 2px; }
+  .file-arrow { color: #cbd5e0; flex-shrink: 0; }
 
   footer { text-align: center; padding: 24px 0; color: #a0aec0; font-size: 12px; margin-top: auto; }
 </style>

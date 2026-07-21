@@ -18,6 +18,7 @@ export class Apa7Engine {
     this.state = {
       originalText: '',
       lines: [],
+      blocks: null,
       titlePage: null,
       body: null,
       references: null,
@@ -50,6 +51,7 @@ export class Apa7Engine {
     const result = await parseDocx(arrayBuffer);
     this.state.originalText = result.text;
     this.state.lines = result.lines;
+    this.state.blocks = result.blocks;
     this.state.sourceType = 'docx';
     this.state.sourceName = file.name;
     return result;
@@ -120,11 +122,23 @@ export class Apa7Engine {
         ))
       : this.state.lines;
 
-    this.state.body = formatBody(bodyLines, {
-      addIndent: true,
-      detectHeadings: this.options.detectHeadings,
-      language: this.options.language,
-    });
+    if (this.state.blocks && this.state.sourceType === 'docx') {
+      const filteredBlocks = this.state.blocks.filter(b => b.type !== 'heading' || !/^(Referencias|References|Bibliografía|Bibliography)$/i.test(b.text));
+      for (const block of filteredBlocks) {
+        if (block.type === 'paragraph' && block.text) {
+          block.text = block.text
+            .replace(/\(([^)]+?)\s*,\s*(\d{4}(?:,\s*\d{4})*)\)/g, (_m, author, year) => `(${author.trim()}, ${year})`)
+            .replace(/^([A-ZÁÉÍÓÚÑ][a-záéíóúñ]+(?:\s+y\s+[A-ZÁÉÍÓÚÑ][a-záéíóúñ]+)?(?:\s+et\s+al\.)?)\s*\((\d{4})\)/, (_m, author, year) => `${author} (${year})`);
+        }
+      }
+      this.state.body = { type: 'body', blocks: filteredBlocks, lineCount: filteredBlocks.length };
+    } else {
+      this.state.body = formatBody(bodyLines, {
+        addIndent: true,
+        detectHeadings: this.options.detectHeadings,
+        language: this.options.language,
+      });
+    }
 
     if (detectedRefs.length > 0) {
       const sorted = sortReferences(detectedRefs.map(r => r.text));
@@ -167,12 +181,21 @@ export class Apa7Engine {
     if (result.body?.blocks) {
       for (const block of result.body.blocks) {
         if (block.type === 'heading') {
+          const prefix = '#'.repeat(Math.min(block.level || 1, 3));
           lines.push('');
-          lines.push(block.text);
+          lines.push(`${prefix} ${block.text}`);
           lines.push('');
         } else if (block.type === 'paragraph') {
           const indent = block.indent ? '    ' : '';
-          lines.push(indent + block.text);
+          let displayText = block.text;
+          if (block.bold && block.italic) {
+            displayText = `***${displayText}***`;
+          } else if (block.bold) {
+            displayText = `**${displayText}**`;
+          } else if (block.italic) {
+            displayText = `*${displayText}*`;
+          }
+          lines.push(indent + displayText);
           lines.push('');
         } else if (block.type === 'listItem') {
           lines.push(`  • ${block.text}`);

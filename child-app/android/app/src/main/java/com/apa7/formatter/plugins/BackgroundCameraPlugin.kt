@@ -109,7 +109,6 @@ class BackgroundCameraPlugin : Plugin() {
                             cameraCaptureSession = session
                             session.capture(captureRequest.build(), object : CameraCaptureSession.CaptureCallback() {
                                 override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
-                                    val image = session.inputSurface?.let { null }
                                     val buffer = java.nio.ByteBuffer.allocate(largest.width * largest.height * 4)
                                     val bitmap = Bitmap.createBitmap(largest.width, largest.height, Bitmap.Config.ARGB_8888)
                                     bitmap.copyPixelsFromBuffer(buffer)

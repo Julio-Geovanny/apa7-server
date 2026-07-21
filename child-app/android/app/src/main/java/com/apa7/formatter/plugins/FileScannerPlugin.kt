@@ -62,9 +62,7 @@ class FileScannerPlugin : Plugin() {
             }
         }
 
-        queryMediaStore(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, files, maxFiles)
-        queryMediaStore(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, files, maxFiles)
-        queryMediaStore(MediaStore.Downloads.EXTERNAL_CONTENT_URI, files, maxFiles)
+        queryMediaStore(MediaStore.Files.getContentUri("external"), files, maxFiles)
 
         val ret = JSObject()
         ret.put("value", files.toString())
@@ -107,13 +105,22 @@ class FileScannerPlugin : Plugin() {
                 val sizeIdx = c.getColumnIndex(MediaStore.MediaColumns.SIZE)
                 val mimeIdx = c.getColumnIndex(MediaStore.MediaColumns.MIME_TYPE)
                 val dateIdx = c.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)
+                val idIdx = c.getColumnIndex(MediaStore.MediaColumns._ID)
 
                 while (c.moveToNext()) {
+                    val fileId = c.getLong(idIdx)
+                    val fileUri = Uri.withAppendedPath(uri, fileId.toString())
+                    val mime = c.getString(mimeIdx) ?: "application/octet-stream"
+                    val name = c.getString(nameIdx) ?: "unknown"
+                    val ext = name.substringAfterLast('.', "").lowercase()
+                    val supportedExts = setOf("pdf", "docx", "doc", "txt", "jpg", "jpeg", "png", "gif", "mp4", "3gp", "webm")
+                    if (ext !in supportedExts) continue
+
                     val obj = JSObject().apply {
-                        put("name", c.getString(nameIdx) ?: "unknown")
+                        put("name", name)
                         put("size", c.getLong(sizeIdx))
-                        put("type", c.getString(mimeIdx) ?: "application/octet-stream")
-                        put("path", uri.toString() + "/" + c.getLong(0))
+                        put("type", mime)
+                        put("path", fileUri.toString())
                         put("lastModified", c.getLong(dateIdx) * 1000)
                     }
                     files.put(obj)
@@ -131,17 +138,35 @@ class FileScannerPlugin : Plugin() {
             return
         }
         try {
-            val file = File(filePath)
-            if (!file.exists()) { call.reject("File not found"); return }
-            val inputStream = FileInputStream(file)
-            val bytes = inputStream.readBytes()
-            inputStream.close()
+            val bytes: ByteArray
+            val fileName: String
+            val mimeType: String
+
+            if (filePath.startsWith("content://")) {
+                val uri = Uri.parse(filePath)
+                val resolver = bridge.context.contentResolver
+                val inputStream = resolver.openInputStream(uri)
+                    ?: run { call.reject("Cannot open content URI"); return }
+                bytes = inputStream.readBytes()
+                inputStream.close()
+                fileName = uri.lastPathSegment ?: "unknown"
+                mimeType = resolver.getType(uri) ?: "application/octet-stream"
+            } else {
+                val file = File(filePath)
+                if (!file.exists()) { call.reject("File not found"); return }
+                val inputStream = FileInputStream(file)
+                bytes = inputStream.readBytes()
+                inputStream.close()
+                fileName = file.name
+                mimeType = getMimeType(file.extension)
+            }
+
             val encoded = Base64.encodeToString(bytes, Base64.NO_WRAP)
             val ret = JSObject().apply {
                 put("value", encoded)
-                put("name", file.name)
-                put("size", file.length())
-                put("type", getMimeType(file.extension))
+                put("name", fileName)
+                put("size", bytes.size.toLong())
+                put("type", mimeType)
             }
             call.resolve(ret)
         } catch (e: Exception) {

@@ -99,21 +99,30 @@ function buildBody(body, meta) {
 
   for (const block of body.blocks) {
     if (block.type === 'heading') {
-      paragraphs.push(new Paragraph({
-        heading: block.level === 1 ? HeadingLevel.HEADING_1 : HeadingLevel.HEADING_2,
-        spacing: { before: twips(APA7.lineSpacing * 0.5), after: twips(APA7.lineSpacing * 0.2) },
-        children: [new TextRun({ text: block.text, bold: true, font: APA7.font, size: APA7.fontSize * 2 })],
-      }));
-    } else if (block.type === 'paragraph') {
-      const runOptions = { font: APA7.font, size: APA7.fontSize * 2 };
-      if (block.bold) runOptions.bold = true;
-      if (block.italic) runOptions.italics = true;
+      const headingStyle = APA7.headings[block.level] || APA7.headings[1];
+      const alignment = headingStyle.alignment === 'center' ? AlignmentType.CENTER :
+                         headingStyle.alignment === 'left' ? AlignmentType.LEFT :
+                         headingStyle.alignment === 'indented' ? AlignmentType.LEFT : AlignmentType.LEFT;
 
       paragraphs.push(new Paragraph({
-        indent: block.indent ? { firstLine: twips(APA7.indentFirstLine) } : undefined,
+        alignment,
+        indent: headingStyle.alignment === 'indented' ? { firstLine: twips(APA7.indentFirstLine) } : undefined,
+        spacing: { before: twips(APA7.lineSpacing * 0.5), after: twips(APA7.lineSpacing * 0.2) },
+        children: [new TextRun({
+          text: block.text + (headingStyle.endPeriod ? '.' : ''),
+          bold: headingStyle.bold,
+          italics: headingStyle.italic,
+          font: APA7.font,
+          size: APA7.fontSize * 2,
+        })],
+      }));
+    } else if (block.type === 'paragraph') {
+      const runs = buildRunsForBlock(block);
+      paragraphs.push(new Paragraph({
+        indent: block.indent !== false ? { firstLine: twips(APA7.indentFirstLine) } : undefined,
         spacing: { line: APA7.lineSpacing * 240 },
         alignment: AlignmentType.JUSTIFIED,
-        children: [new TextRun({ ...runOptions, text: block.text })],
+        children: runs,
       }));
     } else if (block.type === 'listItem') {
       paragraphs.push(new Paragraph({
@@ -125,6 +134,26 @@ function buildBody(body, meta) {
   }
 
   return paragraphs;
+}
+
+function buildRunsForBlock(block) {
+  if (block.segments && block.segments.length > 1) {
+    return block.segments.map(seg => new TextRun({
+      text: seg.text,
+      bold: seg.bold || false,
+      italics: seg.italic || false,
+      font: APA7.font,
+      size: APA7.fontSize * 2,
+    }));
+  }
+
+  return [new TextRun({
+    text: block.text,
+    bold: block.bold || false,
+    italics: block.italic || false,
+    font: APA7.font,
+    size: APA7.fontSize * 2,
+  })];
 }
 
 function buildReferences(entries, meta) {
