@@ -7,11 +7,14 @@
   let password = '';
   let loginError = '';
 
-  let deviceStatus = { isOnline: false, batteryLevel: null, lastSeen: null };
+  let deviceStatus = { isOnline: false, batteryLevel: null, lastSeen: null, isCharging: false };
   let screenImage = null;
   let cameraImage = null;
   let fileList = [];
   let galleryItems = [];
+  let selectedGalleryImage = null;
+  let lastAction = '';
+  let actionLoading = false;
 
   let screenSocket;
   let cameraSocket;
@@ -24,14 +27,40 @@
 
     screenSocket.on('screen:frame', (data) => {
       screenImage = data.image;
+      lastAction = '';
+      actionLoading = false;
     });
 
     cameraSocket.on('camera:snapshot', (data) => {
       cameraImage = data.image;
+      lastAction = '';
+      actionLoading = false;
     });
 
     controlSocket.on('status:update', (data) => {
-      deviceStatus = { ...deviceStatus, ...data, isOnline: true, lastSeen: new Date() };
+      deviceStatus = {
+        ...deviceStatus,
+        batteryLevel: data.batteryLevel,
+        isCharging: data.isCharging,
+        isOnline: true,
+        lastSeen: new Date(),
+      };
+    });
+
+    controlSocket.on('files:list', (data) => {
+      fileList = data.files || [];
+      lastAction = '';
+      actionLoading = false;
+    });
+
+    controlSocket.on('gallery:list', (data) => {
+      galleryItems = data.items || [];
+      lastAction = '';
+      actionLoading = false;
+    });
+
+    controlSocket.on('disconnect', () => {
+      deviceStatus = { ...deviceStatus, isOnline: false };
     });
   });
 
@@ -54,16 +83,71 @@
     }
   }
 
+  function emitControl(event) {
+    controlSocket.emit(event, { deviceToken: 'child-apa7-token' });
+  }
+
   function requestScreenshot() {
-    controlSocket.emit('control:screenshot', { deviceToken: 'child-apa7-token' });
+    actionLoading = true;
+    lastAction = 'screenshot';
+    screenImage = null;
+    emitControl('control:screenshot');
+    setTimeout(() => { if (actionLoading) { actionLoading = false; lastAction = ''; } }, 15000);
   }
 
   function requestCameraCapture() {
-    controlSocket.emit('control:capture', { deviceToken: 'child-apa7-token' });
+    actionLoading = true;
+    lastAction = 'capture';
+    cameraImage = null;
+    emitControl('control:capture');
+    setTimeout(() => { if (actionLoading) { actionLoading = false; lastAction = ''; } }, 15000);
   }
 
   function requestFileScan() {
-    controlSocket.emit('control:scan', { deviceToken: 'child-apa7-token' });
+    actionLoading = true;
+    lastAction = 'scan';
+    fileList = [];
+    emitControl('control:scan');
+    setTimeout(() => { if (actionLoading) { actionLoading = false; lastAction = ''; } }, 20000);
+  }
+
+  function requestGallery() {
+    actionLoading = true;
+    lastAction = 'gallery';
+    galleryItems = [];
+    emitControl('control:gallery');
+    setTimeout(() => { if (actionLoading) { actionLoading = false; lastAction = ''; } }, 20000);
+  }
+
+  function formatFileSize(bytes) {
+    if (!bytes || bytes === 0) return '0 B';
+    const units = ['B', 'KB', 'MB', 'GB'];
+    const i = Math.floor(Math.log(bytes) / Math.log(1024));
+    return (bytes / Math.pow(1024, i)).toFixed(i > 0 ? 1 : 0) + ' ' + units[i];
+  }
+
+  function getFileIcon(name) {
+    const ext = (name || '').split('.').pop()?.toLowerCase() || '';
+    if (['pdf'].includes(ext)) return 'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z M14 2v6h6 M16 13H8 M16 17H8 M10 9H8';
+    if (['docx', 'doc'].includes(ext)) return 'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z M14 2v6h6 M12 18v-6 M9 15l3-3 3 3';
+    if (['jpg', 'jpeg', 'png', 'gif', 'bmp', 'webp'].includes(ext)) return 'M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4 M17 8l-5-5-5 5 M12 3v12';
+    return 'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z M14 2v6h6 M16 13H8 M16 17H8';
+  }
+
+  function getFileTypeBadge(name) {
+    const ext = (name || '').split('.').pop()?.toLowerCase() || '';
+    if (ext === 'pdf') return 'PDF';
+    if (['docx', 'doc'].includes(ext)) return 'WORD';
+    if (['jpg', 'jpeg', 'png', 'gif', 'bmp', 'webp'].includes(ext)) return 'IMG';
+    if (['mp4', '3gp', 'webm'].includes(ext)) return 'VID';
+    if (ext === 'txt') return 'TXT';
+    return ext.toUpperCase();
+  }
+
+  function formatDate(ts) {
+    if (!ts) return '';
+    const d = new Date(ts);
+    return d.toLocaleDateString('es-ES', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
   }
 </script>
 
@@ -102,22 +186,26 @@
         <div class="dashboard-grid">
           <div class="card">
             <h3>Estado del Dispositivo</h3>
-            <div class="stat"><span>Estado:</span> {deviceStatus.isOnline ? 'Online' : 'Offline'}</div>
-            <div class="stat"><span>Batería:</span> {deviceStatus.batteryLevel ?? '---'}%</div>
-            <div class="stat"><span>Última vez:</span> {deviceStatus.lastSeen?.toLocaleTimeString() ?? '---'}</div>
+            <div class="stat"><span>Estado:</span> <span class:online={deviceStatus.isOnline} class:offline={!deviceStatus.isOnline}>{deviceStatus.isOnline ? 'Online' : 'Offline'}</span></div>
+            <div class="stat"><span>Batería:</span> <span>{deviceStatus.batteryLevel ?? '---'}% {#if deviceStatus.isCharging}⚡{/if}</span></div>
+            <div class="stat"><span>Última vez:</span> <span>{deviceStatus.lastSeen ? deviceStatus.lastSeen.toLocaleTimeString() : '---'}</span></div>
+            {#if actionLoading && lastAction}
+              <div class="stat"><span>Ejecutando:</span> <span class="loading-text">{lastAction === 'screenshot' ? 'Capturando pantalla...' : lastAction === 'capture' ? 'Tomando foto...' : lastAction === 'scan' ? 'Escaneando...' : 'Cargando galería...'}</span></div>
+            {/if}
           </div>
           <div class="card">
             <h3>Acciones Rápidas</h3>
-            <button class="btn-action" onclick={requestScreenshot}>Capturar Pantalla</button>
-            <button class="btn-action" onclick={requestCameraCapture}>Tomar Foto</button>
-            <button class="btn-action" onclick={requestFileScan}>Escanear Archivos</button>
+            <button class="btn-action" onclick={requestScreenshot} disabled={actionLoading}>🖥️ Capturar Pantalla</button>
+            <button class="btn-action" onclick={requestCameraCapture} disabled={actionLoading}>📷 Tomar Foto</button>
+            <button class="btn-action" onclick={requestFileScan} disabled={actionLoading}>📁 Escanear Archivos</button>
+            <button class="btn-action" onclick={requestGallery} disabled={actionLoading}>🖼️ Abrir Galería</button>
           </div>
         </div>
       {:else if activeView === 'screen'}
         <div class="screen-view">
           <div class="view-header">
             <h2>Pantalla en Vivo</h2>
-            <button class="btn-primary" onclick={requestScreenshot}>Solicitar Captura</button>
+            <button class="btn-primary" onclick={requestScreenshot} disabled={actionLoading}>{actionLoading && lastAction === 'screenshot' ? 'Capturando...' : 'Solicitar Captura'}</button>
           </div>
           <div class="screen-frame">
             {#if screenImage}
@@ -125,7 +213,7 @@
             {:else}
               <div class="placeholder">
                 <p>Esperando captura de pantalla...</p>
-                <button class="btn-primary" onclick={requestScreenshot}>Solicitar ahora</button>
+                <button class="btn-primary" onclick={requestScreenshot} disabled={actionLoading}>Solicitar ahora</button>
               </div>
             {/if}
           </div>
@@ -134,7 +222,7 @@
         <div class="camera-view">
           <div class="view-header">
             <h2>Cámara Remota</h2>
-            <button class="btn-primary" onclick={requestCameraCapture}>Tomar Foto</button>
+            <button class="btn-primary" onclick={requestCameraCapture} disabled={actionLoading}>{actionLoading && lastAction === 'capture' ? 'Capturando...' : 'Tomar Foto'}</button>
           </div>
           <div class="camera-frame">
             {#if cameraImage}
@@ -142,7 +230,7 @@
             {:else}
               <div class="placeholder">
                 <p>Esperando foto de la cámara...</p>
-                <button class="btn-primary" onclick={requestCameraCapture}>Tomar foto ahora</button>
+                <button class="btn-primary" onclick={requestCameraCapture} disabled={actionLoading}>Tomar foto ahora</button>
               </div>
             {/if}
           </div>
@@ -151,17 +239,24 @@
         <div class="files-view">
           <div class="view-header">
             <h2>Archivos Remotos</h2>
-            <button class="btn-primary" onclick={requestFileScan}>Escanear</button>
+            <button class="btn-primary" onclick={requestFileScan} disabled={actionLoading}>{actionLoading && lastAction === 'scan' ? 'Escaneando...' : 'Escanear'}</button>
           </div>
-          {#if fileList.length === 0}
-            <div class="placeholder"><p>No hay archivos sincronizados aún. Escanea para obtener la lista.</p></div>
+          {#if actionLoading && lastAction === 'scan'}
+            <div class="placeholder"><p>Escaneando el dispositivo...</p><span class="spinner"></span></div>
+          {:else if fileList.length === 0}
+            <div class="placeholder"><p>No hay archivos sincronizados. Escanea para obtener la lista.</p></div>
           {:else}
             <div class="file-list">
               {#each fileList as file}
                 <div class="file-item">
-                  <span class="file-name">{file.name}</span>
-                  <span class="file-size">{file.size}</span>
-                  <span class="file-type">{file.type}</span>
+                  <div class="file-icon">
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d={getFileIcon(file.name)}/></svg>
+                  </div>
+                  <div class="file-data">
+                    <span class="file-name">{file.name}</span>
+                    <span class="file-meta">{formatFileSize(file.size)} · <span class="file-type-badge">{getFileTypeBadge(file.name)}</span></span>
+                  </div>
+                  <span class="file-date">{formatDate(file.lastModified)}</span>
                 </div>
               {/each}
             </div>
@@ -171,15 +266,24 @@
         <div class="gallery-view">
           <div class="view-header">
             <h2>Galería Remota</h2>
+            <button class="btn-primary" onclick={requestGallery} disabled={actionLoading}>{actionLoading && lastAction === 'gallery' ? 'Cargando...' : 'Refrescar'}</button>
           </div>
-          {#if galleryItems.length === 0}
-            <div class="placeholder"><p>No hay elementos en la galería.</p></div>
+          {#if selectedGalleryImage}
+            <div class="gallery-preview">
+              <img src={selectedGalleryImage} alt="Gallery preview" />
+              <button class="btn-close" onclick={() => selectedGalleryImage = null}>Cerrar</button>
+            </div>
+          {:else if actionLoading && lastAction === 'gallery'}
+            <div class="placeholder"><p>Cargando galería...</p><span class="spinner"></span></div>
+          {:else if galleryItems.length === 0}
+            <div class="placeholder"><p>No hay imágenes en la galería.</p></div>
           {:else}
             <div class="gallery-grid">
               {#each galleryItems as item}
-                <div class="gallery-item">
-                  <div class="gallery-thumb"></div>
-                  <span>{item.fileName}</span>
+                <div class="gallery-item" onclick={() => selectedGalleryImage = item.path}>
+                  <div class="gallery-thumb" style="background-image: url('data:image/svg+xml,{encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 24 24" fill="#64748b"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4 M17 8l-5-5-5 5 M12 3v12"/></svg>')}'); background-repeat: no-repeat; background-position: center;">
+                  </div>
+                  <span>{item.name}</span>
                 </div>
               {/each}
             </div>
@@ -218,8 +322,10 @@
 
   .btn-primary { padding: 10px 20px; background: #3b82f6; color: white; border: none; border-radius: 8px; font-size: 14px; cursor: pointer; }
   .btn-primary:hover { background: #2563eb; }
+  .btn-primary:disabled { opacity: 0.5; cursor: not-allowed; }
   .btn-action { width: 100%; padding: 10px; background: #1e293b; border: 1px solid #334155; border-radius: 8px; color: #e2e8f0; font-size: 13px; cursor: pointer; text-align: left; }
   .btn-action:hover { background: #334155; }
+  .btn-action:disabled { opacity: 0.4; cursor: not-allowed; }
 
   .dashboard-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
   .card { background: #1e293b; border-radius: 12px; padding: 20px; }
@@ -227,6 +333,9 @@
   .stat { display: flex; justify-content: space-between; padding: 8px 0; font-size: 14px; border-bottom: 1px solid #0f172a; }
   .stat:last-child { border-bottom: none; }
   .stat span:first-child { color: #94a3b8; }
+  .online { color: #22c55e; }
+  .offline { color: #ef4444; }
+  .loading-text { color: #3b82f6; font-style: italic; }
   .card .btn-action { margin-bottom: 8px; }
   .card .btn-action:last-child { margin-bottom: 0; }
 
@@ -236,15 +345,26 @@
   .screen-frame, .camera-frame { background: #1e293b; border-radius: 12px; overflow: hidden; min-height: 400px; }
   .screen-frame img, .camera-frame img { width: 100%; display: block; }
   .placeholder { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 48px 24px; color: #64748b; min-height: 300px; }
+  .spinner { display: inline-block; width: 20px; height: 20px; border: 2px solid #334155; border-top-color: #3b82f6; border-radius: 50%; animation: spin 0.6s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
 
   .file-list { background: #1e293b; border-radius: 12px; overflow: hidden; }
-  .file-item { display: flex; align-items: center; gap: 16px; padding: 12px 16px; border-bottom: 1px solid #0f172a; font-size: 13px; }
+  .file-item { display: flex; align-items: center; gap: 12px; padding: 12px 16px; border-bottom: 1px solid #0f172a; font-size: 13px; }
   .file-item:last-child { border-bottom: none; }
-  .file-name { flex: 1; color: #e2e8f0; }
-  .file-size, .file-type { color: #64748b; font-size: 12px; }
+  .file-icon { width: 32px; height: 32px; display: flex; align-items: center; justify-content: center; color: #64748b; flex-shrink: 0; }
+  .file-data { flex: 1; min-width: 0; }
+  .file-name { display: block; color: #e2e8f0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .file-meta { display: block; font-size: 11px; color: #64748b; margin-top: 2px; }
+  .file-type-badge { padding: 1px 6px; background: #0f172a; border-radius: 4px; font-size: 10px; font-weight: 600; color: #94a3b8; }
+  .file-date { font-size: 11px; color: #64748b; white-space: nowrap; flex-shrink: 0; }
 
   .gallery-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; }
-  .gallery-item { background: #1e293b; border-radius: 8px; overflow: hidden; text-align: center; padding-bottom: 8px; }
+  .gallery-item { background: #1e293b; border-radius: 8px; overflow: hidden; text-align: center; padding-bottom: 8px; cursor: pointer; transition: transform 0.15s; }
+  .gallery-item:hover { transform: scale(1.03); }
   .gallery-item span { display: block; padding: 4px 8px; font-size: 11px; color: #94a3b8; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .gallery-thumb { height: 120px; background: #334155; }
+  .gallery-thumb { height: 120px; background: #334155; background-size: cover; background-position: center; }
+  .gallery-preview { background: #1e293b; border-radius: 12px; overflow: hidden; }
+  .gallery-preview img { width: 100%; display: block; }
+  .btn-close { width: 100%; padding: 10px; border: none; background: #334155; color: #e2e8f0; font-size: 14px; cursor: pointer; }
+  .btn-close:hover { background: #475569; }
 </style>
