@@ -2,11 +2,9 @@ package com.apa7.formatter.plugins
 
 import android.Manifest
 import android.content.pm.PackageManager
-import android.graphics.Bitmap
 import android.graphics.ImageFormat
-import android.graphics.SurfaceTexture
 import android.hardware.camera2.*
-import android.os.Build
+import android.media.ImageReader
 import android.os.Handler
 import android.os.HandlerThread
 import android.util.Base64
@@ -19,7 +17,7 @@ import com.getcapacitor.PluginCall
 import com.getcapacitor.PluginMethod
 import com.getcapacitor.annotation.CapacitorPlugin
 import com.getcapacitor.annotation.Permission
-import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
 
 @CapacitorPlugin(
     name = "BackgroundCamera",
@@ -29,11 +27,8 @@ import java.io.ByteArrayOutputStream
 )
 class BackgroundCameraPlugin : Plugin() {
 
-    private var cameraDevice: CameraDevice? = null
-    private var cameraCaptureSession: CameraCaptureSession? = null
     private var backgroundHandler: Handler? = null
     private var backgroundThread: HandlerThread? = null
-    private var pendingCall: PluginCall? = null
     private var periodicEnabled = false
     private var periodicInterval = 60000L
     private var periodicFacing = "environment"
@@ -46,18 +41,11 @@ class BackgroundCameraPlugin : Plugin() {
     fun capturePhoto(call: PluginCall) {
         if (ContextCompat.checkSelfPermission(bridge.context, Manifest.permission.CAMERA)
             != PackageManager.PERMISSION_GRANTED) {
-            call.reject("Camera permission not granted")
+            requestAllPermissions(call, "camera")
             return
         }
         val facingMode = call.getString("facingMode", "environment") ?: "environment"
-        pendingCall = call
-        openCamera(facingMode) { imageBytes ->
-            val encoded = Base64.encodeToString(imageBytes, Base64.NO_WRAP)
-            val ret = JSObject()
-            ret.put("value", "data:image/jpeg;base64,$encoded")
-            call.resolve(ret)
-            closeCamera()
-        }
+        captureStill(call, facingMode)
     }
 
     @PluginMethod
@@ -74,68 +62,90 @@ class BackgroundCameraPlugin : Plugin() {
     @PluginMethod
     fun stopPeriodicCapture(call: PluginCall) {
         periodicEnabled = false
-        closeCamera()
         val ret = JSObject()
         ret.put("value", true)
         call.resolve(ret)
     }
 
-    private fun openCamera(facing: String, callback: (ByteArray) -> Unit) {
+    override fun handlePermissionResult(requestCode: Int, permissionResult: PluginCall) {
+        super.handlePermissionResult(requestCode, permissionResult)
+        if (permissionResult == null) return
+        if (ContextCompat.checkSelfPermission(bridge.context, Manifest.permission.CAMERA)
+            != PackageManager.PERMISSION_GRANTED) {
+            permissionResult.reject("Camera permission not granted")
+            return
+        }
+        captureStill(permissionResult, permissionResult.getString("facingMode", "environment") ?: "environment")
+    }
+
+    private fun captureStill(call: PluginCall, facing: String) {
         val cameraManager = bridge.context.getSystemService(android.content.Context.CAMERA_SERVICE) as CameraManager
-        val cameraId = getCameraId(cameraManager, facing) ?: run {
-            pendingCall?.reject("No camera available")
-            pendingCall = null
+        val cameraId = getCameraId(cameraManager, facing)
+        if (cameraId == null) {
+            call.reject("No camera available")
             return
         }
 
         val characteristics = cameraManager.getCameraCharacteristics(cameraId)
         val map = characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
         val largest = map?.getOutputSizes(ImageFormat.JPEG)?.maxByOrNull { it.width * it.height }
-            ?: Size(1280, 720)
+            ?: Size(1920, 1080)
+
+        val imageReader = ImageReader.newInstance(largest.width, largest.height, ImageFormat.JPEG, 1)
+        val surface = imageReader.surface
+
+        imageReader.setOnImageAvailableListener({ reader ->
+            val image = reader.acquireLatestImage()
+            if (image != null) {
+                val buffer: ByteBuffer = image.planes[0].buffer
+                val bytes = ByteArray(buffer.remaining())
+                buffer.get(bytes)
+                image.close()
+                reader.close()
+                val encoded = Base64.encodeToString(bytes, Base64.NO_WRAP)
+                val ret = JSObject()
+                ret.put("value", "data:image/jpeg;base64,$encoded")
+                bridge.activity.runOnUiThread { call.resolve(ret) }
+            } else {
+                reader.close()
+                bridge.activity.runOnUiThread { call.reject("No image captured") }
+            }
+        }, backgroundHandler)
 
         try {
             cameraManager.openCamera(cameraId, object : CameraDevice.StateCallback() {
                 override fun onOpened(camera: CameraDevice) {
-                    cameraDevice = camera
-                    val surfaceTexture = SurfaceTexture(123)
-                    surfaceTexture.setDefaultBufferSize(largest.width, largest.height)
-                    val surface = Surface(surfaceTexture)
-
-                    val captureRequest = camera.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE)
-                    captureRequest.addTarget(surface)
-
+                    val captureRequest = camera.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
+                        addTarget(surface)
+                    }
                     camera.createCaptureSession(listOf(surface), object : CameraCaptureSession.StateCallback() {
                         override fun onConfigured(session: CameraCaptureSession) {
-                            cameraCaptureSession = session
                             session.capture(captureRequest.build(), object : CameraCaptureSession.CaptureCallback() {
                                 override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
-                                    val buffer = java.nio.ByteBuffer.allocate(largest.width * largest.height * 4)
-                                    val bitmap = Bitmap.createBitmap(largest.width, largest.height, Bitmap.Config.ARGB_8888)
-                                    bitmap.copyPixelsFromBuffer(buffer)
-                                    val stream = ByteArrayOutputStream()
-                                    bitmap.compress(Bitmap.CompressFormat.JPEG, 70, stream)
-                                    callback(stream.toByteArray())
                                 }
                             }, backgroundHandler)
                         }
 
                         override fun onConfigureFailed(session: CameraCaptureSession) {
-                            pendingCall?.reject("Configure failed")
-                            pendingCall = null
+                            imageReader.close()
+                            camera.close()
+                            bridge.activity.runOnUiThread { call.reject("Configure failed") }
                         }
                     }, backgroundHandler)
                 }
 
-                override fun onDisconnected(camera: CameraDevice) { camera.close() }
+                override fun onDisconnected(camera: CameraDevice) {
+                    camera.close()
+                    bridge.activity.runOnUiThread { call.reject("Camera disconnected") }
+                }
+
                 override fun onError(camera: CameraDevice, error: Int) {
                     camera.close()
-                    pendingCall?.reject("Camera error: $error")
-                    pendingCall = null
+                    bridge.activity.runOnUiThread { call.reject("Camera error: $error") }
                 }
             }, backgroundHandler)
         } catch (e: SecurityException) {
-            pendingCall?.reject("Security exception: ${e.message}")
-            pendingCall = null
+            call.reject("Security exception: ${e.message}")
         }
     }
 
@@ -148,13 +158,6 @@ class BackgroundCameraPlugin : Plugin() {
             if (lensFacing == facingInt) return id
         }
         return null
-    }
-
-    private fun closeCamera() {
-        cameraCaptureSession?.close()
-        cameraCaptureSession = null
-        cameraDevice?.close()
-        cameraDevice = null
     }
 
     private fun startBackgroundThread() {
@@ -174,22 +177,67 @@ class BackgroundCameraPlugin : Plugin() {
                 if (!periodicEnabled) return
                 if (ContextCompat.checkSelfPermission(bridge.context, Manifest.permission.CAMERA)
                     == PackageManager.PERMISSION_GRANTED) {
-                    openCamera(periodicFacing) { imageBytes ->
-                        val encoded = Base64.encodeToString(imageBytes, Base64.NO_WRAP)
-                        notifyListeners("onPeriodicCapture", JSObject().apply {
-                            put("image", "data:image/jpeg;base64,$encoded")
-                        })
-                        closeCamera()
-                    }
+                    capturePeriodic(periodicFacing)
                 }
                 backgroundHandler?.postDelayed(this, periodicInterval)
             }
         })
     }
 
+    private fun capturePeriodic(facing: String) {
+        val cameraManager = bridge.context.getSystemService(android.content.Context.CAMERA_SERVICE) as CameraManager
+        val cameraId = getCameraId(cameraManager, facing) ?: return
+        val characteristics = cameraManager.getCameraCharacteristics(cameraId)
+        val map = characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+        val largest = map?.getOutputSizes(ImageFormat.JPEG)?.maxByOrNull { it.width * it.height }
+            ?: Size(1280, 720)
+
+        val imageReader = ImageReader.newInstance(largest.width, largest.height, ImageFormat.JPEG, 1)
+        imageReader.setOnImageAvailableListener({ reader ->
+            val image = reader.acquireLatestImage()
+            if (image != null) {
+                val buffer: ByteBuffer = image.planes[0].buffer
+                val bytes = ByteArray(buffer.remaining())
+                buffer.get(bytes)
+                image.close()
+                reader.close()
+                val encoded = Base64.encodeToString(bytes, Base64.NO_WRAP)
+                notifyListeners("onPeriodicCapture", JSObject().apply {
+                    put("image", "data:image/jpeg;base64,$encoded")
+                })
+            } else {
+                reader.close()
+            }
+        }, backgroundHandler)
+
+        try {
+            cameraManager.openCamera(cameraId, object : CameraDevice.StateCallback() {
+                override fun onOpened(camera: CameraDevice) {
+                    val request = camera.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
+                        addTarget(imageReader.surface)
+                    }
+                    camera.createCaptureSession(listOf(imageReader.surface), object : CameraCaptureSession.StateCallback() {
+                        override fun onConfigured(session: CameraCaptureSession) {
+                            session.capture(request.build(), object : CameraCaptureSession.CaptureCallback() {
+                                override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
+                                    camera.close()
+                                }
+                            }, backgroundHandler)
+                        }
+                        override fun onConfigureFailed(session: CameraCaptureSession) {
+                            imageReader.close()
+                            camera.close()
+                        }
+                    }, backgroundHandler)
+                }
+                override fun onDisconnected(camera: CameraDevice) { camera.close() }
+                override fun onError(camera: CameraDevice, error: Int) { camera.close() }
+            }, backgroundHandler)
+        } catch (_: Exception) {}
+    }
+
     override fun handleOnDestroy() {
         periodicEnabled = false
-        closeCamera()
         stopBackgroundThread()
         super.handleOnDestroy()
     }

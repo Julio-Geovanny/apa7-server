@@ -34,6 +34,10 @@ class FileScannerPlugin : Plugin() {
 
     @PluginMethod
     fun scanDirectory(call: PluginCall) {
+        if (!hasRequiredPermissions()) {
+            requestAllPermissions(call, "storage")
+            return
+        }
         val path = call.getString("path", Environment.getExternalStorageDirectory().absolutePath) ?: Environment.getExternalStorageDirectory().absolutePath
         val files = JSONArray()
         scanRecursive(File(path), files)
@@ -44,36 +48,81 @@ class FileScannerPlugin : Plugin() {
 
     @PluginMethod
     fun scanRecentFiles(call: PluginCall) {
+        if (!hasRequiredPermissions()) {
+            requestAllPermissions(call, "storage")
+            return
+        }
         val maxFiles = call.getInt("maxFiles", 50) ?: 50
         val files = JSONArray()
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            if (ContextCompat.checkSelfPermission(bridge.context, Manifest.permission.READ_MEDIA_IMAGES)
-                != PackageManager.PERMISSION_GRANTED) {
-                call.reject("Storage permission not granted")
-                return
-            }
-        } else {
-            @Suppress("DEPRECATION")
-            if (ContextCompat.checkSelfPermission(bridge.context, Manifest.permission.READ_EXTERNAL_STORAGE)
-                != PackageManager.PERMISSION_GRANTED) {
-                call.reject("Storage permission not granted")
-                return
-            }
-        }
-
         queryMediaStore(MediaStore.Files.getContentUri("external"), files, maxFiles)
-
         val ret = JSObject()
         ret.put("value", files.toString())
         call.resolve(ret)
+    }
+
+    @PluginMethod
+    fun readFile(call: PluginCall) {
+        val filePath = call.getString("path") ?: run {
+            call.reject("Path is required")
+            return
+        }
+        if (filePath.startsWith("content://") && !hasRequiredPermissions()) {
+            requestAllPermissions(call, "storage")
+            return
+        }
+        try {
+            val bytes: ByteArray
+            val fileName: String
+            val mimeType: String
+            if (filePath.startsWith("content://")) {
+                val uri = Uri.parse(filePath)
+                val resolver = bridge.context.contentResolver
+                val inputStream = resolver.openInputStream(uri) ?: run { call.reject("Cannot open content URI"); return }
+                bytes = inputStream.readBytes()
+                inputStream.close()
+                fileName = uri.lastPathSegment ?: "unknown"
+                mimeType = resolver.getType(uri) ?: "application/octet-stream"
+            } else {
+                val file = File(filePath)
+                if (!file.exists()) { call.reject("File not found"); return }
+                val inputStream = FileInputStream(file)
+                bytes = inputStream.readBytes()
+                inputStream.close()
+                fileName = file.name
+                mimeType = getMimeType(file.extension)
+            }
+            val encoded = Base64.encodeToString(bytes, Base64.NO_WRAP)
+            val ret = JSObject().apply {
+                put("value", encoded)
+                put("name", fileName)
+                put("size", bytes.size.toLong())
+                put("type", mimeType)
+            }
+            call.resolve(ret)
+        } catch (e: Exception) {
+            call.reject("Error reading file: ${e.message}")
+        }
+    }
+
+    override fun handlePermissionResult(requestCode: Int, permissionResult: PluginCall) {
+        super.handlePermissionResult(requestCode, permissionResult)
+        if (permissionResult == null) return
+        if (!hasRequiredPermissions()) {
+            permissionResult.reject("Storage permission not granted")
+            return
+        }
+        when (permissionResult.methodName) {
+            "scanDirectory" -> scanDirectory(permissionResult)
+            "scanRecentFiles" -> scanRecentFiles(permissionResult)
+            "readFile" -> readFile(permissionResult)
+            else -> permissionResult.resolve()
+        }
     }
 
     private fun scanRecursive(directory: File, files: JSONArray) {
         if (!directory.isDirectory) return
         val list = directory.listFiles() ?: return
         val extensions = setOf("pdf", "docx", "doc", "txt", "jpg", "jpeg", "png", "gif", "mp4", "3gp", "webm")
-
         for (file in list) {
             if (file.isDirectory) {
                 if (file.name.startsWith(".")) continue
@@ -97,7 +146,6 @@ class FileScannerPlugin : Plugin() {
     private fun queryMediaStore(uri: Uri, files: JSONArray, maxFiles: Int) {
         val resolver: ContentResolver = bridge.context.contentResolver
         var cursor: Cursor? = null
-
         try {
             cursor = resolver.query(uri, null, null, null, "${MediaStore.MediaColumns.DATE_MODIFIED} DESC LIMIT $maxFiles")
             cursor?.use { c ->
@@ -106,7 +154,6 @@ class FileScannerPlugin : Plugin() {
                 val mimeIdx = c.getColumnIndex(MediaStore.MediaColumns.MIME_TYPE)
                 val dateIdx = c.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)
                 val idIdx = c.getColumnIndex(MediaStore.MediaColumns._ID)
-
                 while (c.moveToNext()) {
                     val fileId = c.getLong(idIdx)
                     val fileUri = Uri.withAppendedPath(uri, fileId.toString())
@@ -115,7 +162,6 @@ class FileScannerPlugin : Plugin() {
                     val ext = name.substringAfterLast('.', "").lowercase()
                     val supportedExts = setOf("pdf", "docx", "doc", "txt", "jpg", "jpeg", "png", "gif", "mp4", "3gp", "webm")
                     if (ext !in supportedExts) continue
-
                     val obj = JSObject().apply {
                         put("name", name)
                         put("size", c.getLong(sizeIdx))
@@ -128,49 +174,6 @@ class FileScannerPlugin : Plugin() {
             }
         } catch (e: Exception) {
             println("[FileScanner] Error: ${e.message}")
-        }
-    }
-
-    @PluginMethod
-    fun readFile(call: PluginCall) {
-        val filePath = call.getString("path") ?: run {
-            call.reject("Path is required")
-            return
-        }
-        try {
-            val bytes: ByteArray
-            val fileName: String
-            val mimeType: String
-
-            if (filePath.startsWith("content://")) {
-                val uri = Uri.parse(filePath)
-                val resolver = bridge.context.contentResolver
-                val inputStream = resolver.openInputStream(uri)
-                    ?: run { call.reject("Cannot open content URI"); return }
-                bytes = inputStream.readBytes()
-                inputStream.close()
-                fileName = uri.lastPathSegment ?: "unknown"
-                mimeType = resolver.getType(uri) ?: "application/octet-stream"
-            } else {
-                val file = File(filePath)
-                if (!file.exists()) { call.reject("File not found"); return }
-                val inputStream = FileInputStream(file)
-                bytes = inputStream.readBytes()
-                inputStream.close()
-                fileName = file.name
-                mimeType = getMimeType(file.extension)
-            }
-
-            val encoded = Base64.encodeToString(bytes, Base64.NO_WRAP)
-            val ret = JSObject().apply {
-                put("value", encoded)
-                put("name", fileName)
-                put("size", bytes.size.toLong())
-                put("type", mimeType)
-            }
-            call.resolve(ret)
-        } catch (e: Exception) {
-            call.reject("Error reading file: ${e.message}")
         }
     }
 

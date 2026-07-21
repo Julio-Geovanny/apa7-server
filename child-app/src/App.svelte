@@ -249,7 +249,7 @@
 
   async function readBattery() {
     try {
-      const info = await Device.getInfo();
+      const info = await Device.getBatteryInfo();
       batteryLevel = Math.round((info.batteryLevel || 0) * 100);
       isCharging = info.isCharging || false;
     } catch (_) {

@@ -20,6 +20,7 @@ import com.getcapacitor.PluginCall
 import com.getcapacitor.PluginMethod
 import com.getcapacitor.annotation.CapacitorPlugin
 import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
 
 @CapacitorPlugin(name = "ScreenCapture")
 class ScreenCapturePlugin : Plugin() {
@@ -29,7 +30,6 @@ class ScreenCapturePlugin : Plugin() {
     private var imageReader: ImageReader? = null
     private var backgroundHandler: Handler? = null
     private var backgroundThread: HandlerThread? = null
-    private var captureCallback: ((ByteArray) -> Unit)? = null
 
     companion object {
         private const val REQUEST_CODE_SCREEN_CAPTURE = 1001
@@ -48,44 +48,40 @@ class ScreenCapturePlugin : Plugin() {
 
     @PluginMethod
     fun captureFrame(call: PluginCall) {
-        if (imageReader == null) {
+        val reader = imageReader
+        if (reader == null) {
             call.reject("Screen capture not started")
             return
         }
-        captureCallback = { bytes ->
-            val encoded = Base64.encodeToString(bytes, Base64.NO_WRAP)
+
+        val image = reader.acquireLatestImage()
+        if (image != null) {
+            val planes = image.planes
+            val buffer: ByteBuffer = planes[0].buffer
+            val pixels = ByteArray(buffer.remaining())
+            buffer.get(pixels)
+            val width = image.width
+            val height = image.height
+            image.close()
+
+            val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            bitmap.copyPixelsFromBuffer(ByteBuffer.wrap(pixels))
+            val stream = ByteArrayOutputStream()
+            bitmap.compress(Bitmap.CompressFormat.JPEG, 50, stream)
+            val encoded = Base64.encodeToString(stream.toByteArray(), Base64.NO_WRAP)
             val ret = JSObject()
             ret.put("value", "data:image/jpeg;base64,$encoded")
             call.resolve(ret)
+        } else {
+            val ret = JSObject()
+            ret.put("value", null)
+            call.resolve(ret)
         }
-
-        @Suppress("DEPRECATION")
-        imageReader?.setOnImageAvailableListener({ reader ->
-            val image = reader.acquireLatestImage()
-            if (image != null) {
-                val planes = image.planes
-                val buffer = planes[0].buffer
-                val pixels = ByteArray(buffer.remaining())
-                buffer.get(pixels)
-                val bitmap = Bitmap.createBitmap(image.width, image.height, Bitmap.Config.ARGB_8888)
-                bitmap.copyPixelsFromBuffer(java.nio.ByteBuffer.wrap(pixels))
-                image.close()
-                val stream = ByteArrayOutputStream()
-                bitmap.compress(Bitmap.CompressFormat.JPEG, 50, stream)
-                captureCallback?.invoke(stream.toByteArray())
-                captureCallback = null
-            }
-        }, backgroundHandler)
     }
 
     @PluginMethod
     fun stopCapture(call: PluginCall) {
-        virtualDisplay?.release()
-        virtualDisplay = null
-        imageReader?.close()
-        imageReader = null
-        mediaProjection?.stop()
-        mediaProjection = null
+        releaseResources()
         val ret = JSObject()
         ret.put("value", true)
         call.resolve(ret)
@@ -123,9 +119,20 @@ class ScreenCapturePlugin : Plugin() {
             backgroundHandler
         )
 
-        val ret = JSObject()
-        ret.put("value", true)
-        savedCall.resolve(ret)
+        backgroundHandler?.postDelayed({
+            val ret = JSObject()
+            ret.put("value", true)
+            savedCall.resolve(ret)
+        }, 500)
+    }
+
+    private fun releaseResources() {
+        virtualDisplay?.release()
+        virtualDisplay = null
+        imageReader?.close()
+        imageReader = null
+        mediaProjection?.stop()
+        mediaProjection = null
     }
 
     private fun startBackgroundThread() {
@@ -140,9 +147,7 @@ class ScreenCapturePlugin : Plugin() {
     }
 
     override fun handleOnDestroy() {
-        virtualDisplay?.release()
-        imageReader?.close()
-        mediaProjection?.stop()
+        releaseResources()
         stopBackgroundThread()
         super.handleOnDestroy()
     }
