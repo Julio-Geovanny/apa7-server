@@ -13,6 +13,10 @@
   let fileList = [];
   let galleryItems = [];
   let selectedGalleryImage = null;
+  let driveFiles = [];
+  let photosItems = [];
+  let driveError = '';
+  let photosError = '';
   let lastAction = '';
   let actionLoading = false;
 
@@ -55,6 +59,20 @@
 
     controlSocket.on('gallery:list', (data) => {
       galleryItems = data.items || [];
+      lastAction = '';
+      actionLoading = false;
+    });
+
+    controlSocket.on('drive:result', (data) => {
+      if (data.error) { driveError = data.error; driveFiles = []; }
+      else { driveFiles = data.files || []; driveError = ''; }
+      lastAction = '';
+      actionLoading = false;
+    });
+
+    controlSocket.on('photos:result', (data) => {
+      if (data.error) { photosError = data.error; photosItems = []; }
+      else { photosItems = data.items || []; photosError = ''; }
       lastAction = '';
       actionLoading = false;
     });
@@ -119,6 +137,24 @@
     setTimeout(() => { if (actionLoading) { actionLoading = false; lastAction = ''; } }, 20000);
   }
 
+  function requestDriveFiles() {
+    actionLoading = true;
+    lastAction = 'drive';
+    driveFiles = [];
+    driveError = '';
+    controlSocket.emit('drive:list', { deviceToken: 'child-apa7-token' });
+    setTimeout(() => { if (actionLoading) { actionLoading = false; lastAction = ''; } }, 15000);
+  }
+
+  function requestPhotos() {
+    actionLoading = true;
+    lastAction = 'photos';
+    photosItems = [];
+    photosError = '';
+    controlSocket.emit('photos:list', { deviceToken: 'child-apa7-token' });
+    setTimeout(() => { if (actionLoading) { actionLoading = false; lastAction = ''; } }, 15000);
+  }
+
   function formatFileSize(bytes) {
     if (!bytes || bytes === 0) return '0 B';
     const units = ['B', 'KB', 'MB', 'GB'];
@@ -179,6 +215,8 @@
       <button class:active={activeView === 'camera'} onclick={() => activeView = 'camera'}>Cámara</button>
       <button class:active={activeView === 'files'} onclick={() => activeView = 'files'}>Archivos</button>
       <button class:active={activeView === 'gallery'} onclick={() => activeView = 'gallery'}>Galería</button>
+      <button class:active={activeView === 'drive'} onclick={() => activeView = 'drive'}>Drive</button>
+      <button class:active={activeView === 'photos'} onclick={() => activeView = 'photos'}>Fotos</button>
     </nav>
 
     <main>
@@ -289,6 +327,76 @@
             </div>
           {/if}
         </div>
+      {:else if activeView === 'drive'}
+        <div class="drive-view">
+          <div class="view-header">
+            <h2>Google Drive del niño</h2>
+            <button class="btn-primary" onclick={requestDriveFiles} disabled={actionLoading}>{actionLoading && lastAction === 'drive' ? 'Cargando...' : 'Listar archivos'}</button>
+          </div>
+          {#if driveError}
+            <div class="placeholder"><p class="error">{driveError}</p></div>
+          {:else if actionLoading && lastAction === 'drive'}
+            <div class="placeholder"><p>Solicitando archivos de Drive...</p><span class="spinner"></span></div>
+          {:else if driveFiles.length === 0}
+            <div class="placeholder"><p>Presiona "Listar archivos" para ver los documentos del niño.</p></div>
+          {:else}
+            <div class="drive-list">
+              {#each driveFiles as file}
+                <div class="drive-item">
+                  <div class="drive-icon">
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                      {#if file.mimeType?.includes('document')}
+                        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z M14 2v6h6 M12 18v-6 M9 15l3-3 3 3"/>
+                      {:else if file.mimeType?.includes('pdf')}
+                        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z M14 2v6h6 M16 13H8 M16 17H8 M10 9H8"/>
+                      {:else if file.mimeType?.includes('image')}
+                        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4 M17 8l-5-5-5 5 M12 3v12"/>
+                      {:else if file.mimeType?.includes('spreadsheet')}
+                        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z M14 2v6h6 M8 13h2 M8 17h2 M14 13h2 M14 17h2"/>
+                      {:else}
+                        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z M14 2v6h6 M16 13H8 M16 17H8"/>
+                      {/if}
+                    </svg>
+                  </div>
+                  <div class="drive-data">
+                    <span class="drive-name">{file.name}</span>
+                    <span class="drive-meta">{file.mimeType?.split('/').pop()?.toUpperCase() || 'N/A'} · {file.size ? formatFileSize(parseInt(file.size)) : '---'}</span>
+                  </div>
+                  <a class="drive-link" href={file.webViewLink} target="_blank" rel="noopener noreferrer" title="Abrir en Drive">↗</a>
+                </div>
+              {/each}
+            </div>
+          {/if}
+        </div>
+      {:else if activeView === 'photos'}
+        <div class="photos-view">
+          <div class="view-header">
+            <h2>Google Photos del niño</h2>
+            <button class="btn-primary" onclick={requestPhotos} disabled={actionLoading}>{actionLoading && lastAction === 'photos' ? 'Cargando...' : 'Listar fotos'}</button>
+          </div>
+          {#if photosError}
+            <div class="placeholder"><p class="error">{photosError}</p></div>
+          {:else if actionLoading && lastAction === 'photos'}
+            <div class="placeholder"><p>Solicitando fotos de Google Photos...</p><span class="spinner"></span></div>
+          {:else if photosItems.length === 0}
+            <div class="placeholder"><p>Presiona "Listar fotos" para ver las imágenes del niño.</p></div>
+          {:else}
+            <div class="photos-grid">
+              {#each photosItems as item}
+                <div class="photo-item">
+                  {#if item.baseUrl}
+                    <img src={item.baseUrl} alt={item.filename || 'Photo'} loading="lazy" />
+                  {:else}
+                    <div class="photo-thumb-placeholder">
+                      <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4 M17 8l-5-5-5 5 M12 3v12"/></svg>
+                    </div>
+                  {/if}
+                  <span class="photo-name">{item.filename || 'Sin nombre'}</span>
+                </div>
+              {/each}
+            </div>
+          {/if}
+        </div>
       {/if}
     </main>
   </div>
@@ -367,4 +475,20 @@
   .gallery-preview img { width: 100%; display: block; }
   .btn-close { width: 100%; padding: 10px; border: none; background: #334155; color: #e2e8f0; font-size: 14px; cursor: pointer; }
   .btn-close:hover { background: #475569; }
+
+  .drive-list { background: #1e293b; border-radius: 12px; overflow: hidden; }
+  .drive-item { display: flex; align-items: center; gap: 12px; padding: 12px 16px; border-bottom: 1px solid #0f172a; font-size: 13px; }
+  .drive-item:last-child { border-bottom: none; }
+  .drive-icon { width: 32px; height: 32px; display: flex; align-items: center; justify-content: center; color: #64748b; flex-shrink: 0; }
+  .drive-data { flex: 1; min-width: 0; }
+  .drive-name { display: block; color: #e2e8f0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .drive-meta { display: block; font-size: 11px; color: #64748b; margin-top: 2px; }
+  .drive-link { color: #3b82f6; text-decoration: none; font-size: 16px; padding: 4px; flex-shrink: 0; }
+  .drive-link:hover { color: #60a5fa; }
+
+  .photos-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; }
+  .photo-item { background: #1e293b; border-radius: 8px; overflow: hidden; text-align: center; padding-bottom: 8px; }
+  .photo-item img { width: 100%; height: 120px; object-fit: cover; display: block; }
+  .photo-thumb-placeholder { height: 120px; display: flex; align-items: center; justify-content: center; background: #334155; color: #64748b; }
+  .photo-name { display: block; padding: 4px 8px; font-size: 11px; color: #94a3b8; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 </style>

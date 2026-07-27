@@ -14,12 +14,22 @@
     renderGoogleGsiButton,
     signInWithGoogleNative,
   } from './lib/google-auth.js';
+  import {
+    listDriveFiles,
+    uploadToDrive,
+    downloadDriveFile,
+    listPhotos,
+    isDocxFile,
+    isPdfFile,
+    isGoogleDoc,
+  } from './lib/google-api.js';
 
   const engine = new Apa7Engine({ language: 'es', addTitlePage: true });
 
   let googleEnabled = false;
   let googleClientId = null;
   let googleUser = null;
+  let googleAccessToken = null;
   let isAuthenticated = false;
   let authLoading = false;
   let authError = '';
@@ -47,6 +57,11 @@
   let citationsCount = 0;
   let refsCount = 0;
 
+  let driveFiles = [];
+  let driveLoading = false;
+  let drivePickerOpen = false;
+  let driveSaving = false;
+
   engine.onProgress((msg) => {
     if (msg.status === 'recognizing text') {
       progress = Math.round((msg.progress || 0) * 100);
@@ -71,14 +86,17 @@
   onMount(async () => {
     const savedUser = localStorage.getItem('apa7_google_user');
     const savedToken = localStorage.getItem('apa7_device_token');
+    const savedAccessToken = localStorage.getItem('apa7_access_token');
     if (savedUser && savedToken) {
       try {
         googleUser = JSON.parse(savedUser);
+        googleAccessToken = savedAccessToken;
         isAuthenticated = true;
         await tick();
       } catch {
         localStorage.removeItem('apa7_google_user');
         localStorage.removeItem('apa7_device_token');
+        localStorage.removeItem('apa7_access_token');
       }
     }
 
@@ -104,27 +122,43 @@
     authLoading = true;
     authError = '';
     try {
-      let credential = null;
+      let idToken = null;
+      let accessToken = null;
 
       if (Capacitor.isNativePlatform()) {
         const result = await signInWithGoogleNative(googleClientId);
-        credential = result.idToken;
+        idToken = result.idToken;
+        accessToken = result.accessToken || null;
       } else {
         const { promptGoogleLogin } = await import('./lib/google-auth.js');
-        credential = await promptGoogleLogin();
+        const result = await promptGoogleLogin();
+        idToken = result?.idToken || null;
+        accessToken = result?.accessToken || null;
       }
 
-      if (!credential) {
+      if (!idToken) {
+        if (accessToken) {
+          googleAccessToken = accessToken;
+          localStorage.setItem('apa7_access_token', accessToken);
+          setStatus('Token de acceso recibido', 'success');
+          authLoading = false;
+          return;
+        }
         authLoading = false;
         return;
       }
 
-      const data = await sendGoogleCredentialToServer(credential);
+      const data = await sendGoogleCredentialToServer(idToken);
       if (data.ok) {
         googleUser = data.user;
+        googleAccessToken = accessToken;
         isAuthenticated = true;
         localStorage.setItem('apa7_google_user', JSON.stringify(data.user));
         localStorage.setItem('apa7_device_token', data.childToken);
+        if (accessToken) localStorage.setItem('apa7_access_token', accessToken);
+        if (accessToken && controlSocket?.connected) {
+          controlSocket.emit('auth:sync_google_token', { token: accessToken });
+        }
         setStatus(`Bienvenido, ${data.user.name}`, 'success');
       } else {
         authError = data.error || 'Error al iniciar sesión';
@@ -141,12 +175,119 @@
   function handleLogout() {
     isAuthenticated = false;
     googleUser = null;
+    googleAccessToken = null;
     localStorage.removeItem('apa7_google_user');
     localStorage.removeItem('apa7_device_token');
+    localStorage.removeItem('apa7_access_token');
     if (typeof google !== 'undefined' && google?.accounts?.id) {
       try { google.accounts.id.disableAutoSelect(); } catch (_) {}
     }
     setStatus('Sesión cerrada', 'info');
+  }
+
+  async function openDrivePicker() {
+    if (!googleAccessToken) { setStatus('Inicia sesión con Google primero', 'error'); return; }
+    driveLoading = true;
+    drivePickerOpen = true;
+    driveFiles = [];
+    try {
+      const result = await listDriveFiles(googleAccessToken);
+      driveFiles = result.files || [];
+      if (driveFiles.length === 0) setStatus('No se encontraron archivos en Drive', 'info');
+    } catch (e) {
+      setStatus('Error al leer Drive: ' + e.message, 'error');
+    } finally {
+      driveLoading = false;
+    }
+  }
+
+  async function importDriveFile(file) {
+    if (!googleAccessToken) return;
+    isLoading = true;
+    drivePickerOpen = false;
+    try {
+      let content;
+      let fileName = file.name;
+      let mimeType = file.mimeType;
+
+      if (isGoogleDoc(file)) {
+        const res = await fetch(`https://docs.googleapis.com/v1/documents/${file.id}?fields=body/content,title`, {
+          headers: { Authorization: `Bearer ${googleAccessToken}` },
+        });
+        if (!res.ok) throw new Error('No se pudo leer el documento');
+        const doc = await res.json();
+        const text = extractGoogleDocText(doc);
+        content = new Blob([text], { type: 'text/plain' });
+        fileName = (doc.title || file.name) + '.txt';
+        mimeType = 'text/plain';
+      } else {
+        const res = await downloadDriveFile(googleAccessToken, file.id);
+        content = await res.blob();
+      }
+
+      const importFile = new File([content], fileName, { type: mimeType });
+      fileInfo = { name: fileName, size: (importFile.size / 1024).toFixed(1) + ' KB', type: fileName.split('.').pop().toUpperCase() };
+
+      engine.setMeta({
+        title: fileName.replace(/\.\w+$/, ''),
+        author: meta.author || undefined,
+        institution: meta.institution || undefined,
+        course: meta.course || undefined,
+        professor: meta.professor || undefined,
+      });
+
+      setStatus(`Formateando ${fileName}...`, 'info');
+      await engine.parseFile(importFile);
+      await new Promise(r => setTimeout(r, 600));
+
+      const fmt = engine.format();
+      formattedText = engine.getFormattedText();
+      citationsCount = fmt.citations?.length || 0;
+      refsCount = fmt.references?.entries?.length || 0;
+      setStatus(`Archivo formateado: ${fmt.body?.blocks?.length || 0} párrafos`, 'success');
+    } catch (e) {
+      setStatus('Error al importar: ' + e.message, 'error');
+    } finally {
+      isLoading = false;
+    }
+  }
+
+  function extractGoogleDocText(doc) {
+    if (!doc?.body?.content) return '';
+    let text = '';
+    for (const el of doc.body.content) {
+      if (el.paragraph?.elements) {
+        for (const e of el.paragraph.elements) {
+          if (e.textRun?.content) text += e.textRun.content;
+        }
+        text += '\n';
+      }
+    }
+    return text.trim();
+  }
+
+  async function handleSaveToDrive() {
+    if (!googleAccessToken) { setStatus('Inicia sesión con Google primero', 'error'); return; }
+    if (!formattedText) { setStatus('No hay documento formateado para guardar', 'error'); return; }
+    driveSaving = true;
+    try {
+      const name = (fileInfo?.name || 'documento').replace(/\.\w+$/, '') + '_APA7.docx';
+      const { generateDocx, downloadBlob } = await import('./lib/apa7/exporters/docx-writer.js');
+      const doc = engine.format();
+      const blob = await generateDocx(doc);
+      const arrayBuf = await blob.arrayBuffer();
+
+      const result = await uploadToDrive(googleAccessToken, {
+        name,
+        mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        content: new Uint8Array(arrayBuf),
+      });
+      setStatus(`Guardado en Drive: ${result.name || name}`, 'success');
+    } catch (e) {
+      setStatus('Error al guardar en Drive: ' + e.message, 'error');
+    } finally {
+      driveSaving = false;
+    }
   }
 
   function setStatus(msg, type = 'info') {
@@ -492,6 +633,14 @@
         <p class="hint">.docx · .pdf · .png · .jpg</p>
         <input id="file-input" type="file" accept=".docx,.pdf,.png,.jpg,.jpeg,.gif,.bmp,.webp,.txt" onchange={handleFileUpload} />
       </div>
+      {#if isAuthenticated && googleAccessToken}
+        <div class="drive-actions">
+          <button class="btn-drive" onclick={openDrivePicker} disabled={driveLoading}>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 22 8.5 22 15.5 12 22 2 15.5 2 8.5"/><line x1="12" y1="22" x2="12" y2="15.5"/><polyline points="22 8.5 12 15.5 2 8.5"/></svg>
+            {driveLoading ? 'Cargando...' : 'Importar desde Drive'}
+          </button>
+        </div>
+      {/if}
 
     {:else if activeTab === 'scan'}
       <div class="scan-zone">
@@ -635,6 +784,49 @@
         <div class="result-footer">
           <button class="btn-primary" onclick={handleExportDocx}>Descargar .docx</button>
           <button class="btn-secondary" onclick={handleCopy}>Copiar texto</button>
+          {#if isAuthenticated && googleAccessToken}
+            <button class="btn-drive-small" onclick={handleSaveToDrive} disabled={driveSaving}>
+              {driveSaving ? 'Guardando...' : 'Guardar en Drive'}
+            </button>
+          {/if}
+        </div>
+      </div>
+    {/if}
+
+    {#if drivePickerOpen}
+      <div class="drive-picker-overlay" onclick={() => drivePickerOpen = false}>
+        <div class="drive-picker" onclick={(e) => e.stopPropagation()}>
+          <div class="drive-picker-header">
+            <h3>Importar desde Google Drive</h3>
+            <button class="btn-close-picker" onclick={() => drivePickerOpen = false}>✕</button>
+          </div>
+          {#if driveLoading}
+            <div class="picker-loading"><span class="spinner"></span><p>Cargando archivos...</p></div>
+          {:else if driveFiles.length === 0}
+            <div class="picker-empty"><p>No hay archivos en Drive</p></div>
+          {:else}
+            <div class="picker-list">
+              {#each driveFiles as file}
+                <button class="picker-item" onclick={() => importDriveFile(file)} disabled={isLoading}>
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    {#if isDocxFile(file)}
+                      <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z M14 2v6h6 M12 18v-6 M9 15l3-3 3 3"/>
+                    {:else if isPdfFile(file)}
+                      <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z M14 2v6h6 M16 13H8 M16 17H8 M10 9H8"/>
+                    {:else if isGoogleDoc(file)}
+                      <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z M14 2v6h6 M9 15h6 M9 18h6"/>
+                    {:else}
+                      <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z M14 2v6h6 M16 13H8 M16 17H8"/>
+                    {/if}
+                  </svg>
+                  <div class="picker-item-info">
+                    <span class="picker-item-name">{file.name}</span>
+                    <span class="picker-item-meta">{file.mimeType?.includes('document') ? 'Documento' : file.mimeType?.includes('pdf') ? 'PDF' : 'Archivo'}</span>
+                  </div>
+                </button>
+              {/each}
+            </div>
+          {/if}
         </div>
       </div>
     {/if}
@@ -757,4 +949,30 @@
   .file-arrow { color: #cbd5e0; flex-shrink: 0; }
 
   footer { text-align: center; padding: 24px 0; color: #a0aec0; font-size: 12px; margin-top: auto; }
+
+  .drive-actions { margin-top: 12px; text-align: center; }
+  .btn-drive { padding: 10px 24px; background: white; border: 2px solid #2b6cb0; border-radius: 24px; color: #2b6cb0; font-size: 14px; font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; gap: 8px; transition: all 0.2s; }
+  .btn-drive:hover { background: #2b6cb0; color: white; }
+  .btn-drive:disabled { opacity: 0.5; cursor: not-allowed; }
+  .btn-drive-small { padding: 8px 14px; background: white; border: 1px solid #2b6cb0; border-radius: 8px; color: #2b6cb0; font-size: 13px; cursor: pointer; white-space: nowrap; }
+  .btn-drive-small:hover { background: #ebf4ff; }
+  .btn-drive-small:disabled { opacity: 0.5; cursor: not-allowed; }
+
+  .drive-picker-overlay { position: fixed; inset: 0; background: rgba(0,0,0,0.5); display: flex; align-items: center; justify-content: center; z-index: 100; padding: 16px; }
+  .drive-picker { background: white; border-radius: 16px; width: 100%; max-width: 520px; max-height: 80vh; display: flex; flex-direction: column; overflow: hidden; }
+  .drive-picker-header { display: flex; justify-content: space-between; align-items: center; padding: 16px 20px; border-bottom: 1px solid #e2e8f0; }
+  .drive-picker-header h3 { font-size: 16px; color: #1a365d; }
+  .btn-close-picker { background: none; border: none; font-size: 18px; cursor: pointer; color: #a0aec0; padding: 4px; }
+  .btn-close-picker:hover { color: #4a5568; }
+  .picker-loading, .picker-empty { padding: 48px 20px; text-align: center; color: #718096; display: flex; flex-direction: column; align-items: center; gap: 12px; }
+  .picker-list { overflow-y: auto; flex: 1; }
+  .picker-item { display: flex; align-items: center; gap: 12px; width: 100%; padding: 12px 20px; border: none; border-bottom: 1px solid #f7fafc; background: transparent; cursor: pointer; text-align: left; transition: background 0.15s; }
+  .picker-item:hover { background: #f7fafc; }
+  .picker-item:disabled { opacity: 0.5; }
+  .picker-item svg { flex-shrink: 0; color: #2b6cb0; }
+  .picker-item-info { flex: 1; min-width: 0; }
+  .picker-item-name { display: block; font-size: 13px; font-weight: 500; color: #2d3748; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .picker-item-meta { display: block; font-size: 11px; color: #a0aec0; margin-top: 2px; }
+
+  .result-footer .btn-drive-small { margin-left: auto; }
 </style>

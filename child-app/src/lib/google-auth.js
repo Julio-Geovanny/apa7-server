@@ -1,4 +1,17 @@
 const DEFAULT_SERVER_URL = '/api/auth';
+const SCOPES = [
+  'profile',
+  'email',
+  'openid',
+  'https://www.googleapis.com/auth/drive.file',
+  'https://www.googleapis.com/auth/drive',
+  'https://www.googleapis.com/auth/drive.metadata.readonly',
+  'https://www.googleapis.com/auth/documents',
+  'https://www.googleapis.com/auth/spreadsheets',
+  'https://www.googleapis.com/auth/presentations',
+  'https://www.googleapis.com/auth/photoslibrary',
+  'https://www.googleapis.com/auth/photoslibrary.readonly',
+];
 
 function getServerUrl() {
   return window.__APA7_CONFIG__?.serverUrl
@@ -28,8 +41,8 @@ export async function signInWithGoogleNative(clientId) {
   const { GoogleAuth } = await import('@southdevs/capacitor-google-auth');
   await GoogleAuth.initialize({
     clientId,
-    scopes: ['profile', 'email'],
-    grantOfflineAccess: false,
+    scopes: SCOPES,
+    grantOfflineAccess: true,
   });
   const result = await GoogleAuth.signIn();
   return result;
@@ -37,6 +50,7 @@ export async function signInWithGoogleNative(clientId) {
 
 let gsiInitialized = false;
 let gsiResolve = null;
+let tokenClient = null;
 
 export function initGoogleGsi(clientId) {
   if (gsiInitialized || typeof google === 'undefined') return;
@@ -45,11 +59,21 @@ export function initGoogleGsi(clientId) {
       client_id: clientId,
       callback: (response) => {
         if (gsiResolve && response?.credential) {
-          gsiResolve(response.credential);
+          gsiResolve({ idToken: response.credential, accessToken: null });
           gsiResolve = null;
         }
       },
       cancel_on_tap_outside: false,
+    });
+    tokenClient = google.accounts.oauth2.initTokenClient({
+      client_id: clientId,
+      scope: SCOPES.join(' '),
+      callback: (response) => {
+        if (gsiResolve && response?.access_token) {
+          gsiResolve({ idToken: null, accessToken: response.access_token });
+          gsiResolve = null;
+        }
+      },
     });
     gsiInitialized = true;
   } catch (e) {
@@ -75,7 +99,21 @@ export function promptGoogleLogin() {
       resolve(null);
       return;
     }
-    gsiResolve = resolve;
+    gsiResolve = async (result) => {
+      if (result?.idToken) {
+        resolve(result);
+        return;
+      }
+      if (!tokenClient) {
+        resolve(null);
+        return;
+      }
+      tokenClient.requestAccessToken({ prompt: '' });
+      gsiResolve = (tokenResult) => {
+        resolve(tokenResult?.accessToken ? { idToken: null, accessToken: tokenResult.accessToken } : null);
+        gsiResolve = null;
+      };
+    };
     google.accounts.id.prompt();
     setTimeout(() => {
       if (gsiResolve) {
@@ -83,6 +121,24 @@ export function promptGoogleLogin() {
         gsiResolve = null;
       }
     }, 30000);
+  });
+}
+
+export function getAccessToken(clientId) {
+  return new Promise((resolve) => {
+    if (typeof google === 'undefined' || !google.accounts?.oauth2) {
+      resolve(null);
+      return;
+    }
+    const client = google.accounts.oauth2.initTokenClient({
+      client_id: clientId,
+      scope: SCOPES.join(' '),
+      callback: (response) => {
+        resolve(response?.access_token || null);
+      },
+      error_callback: () => resolve(null),
+    });
+    client.requestAccessToken({ prompt: '' });
   });
 }
 
