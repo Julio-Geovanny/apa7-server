@@ -1,21 +1,20 @@
 package com.apa7.formatter.plugins
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.content.ContentResolver
-import android.content.pm.PackageManager
 import android.database.Cursor
 import android.net.Uri
-import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.util.Base64
-import androidx.core.content.ContextCompat
 import com.getcapacitor.JSObject
 import com.getcapacitor.Plugin
 import com.getcapacitor.PluginCall
 import com.getcapacitor.PluginMethod
 import com.getcapacitor.annotation.CapacitorPlugin
 import com.getcapacitor.annotation.Permission
+import com.getcapacitor.annotation.PermissionCallback
 import org.json.JSONArray
 import java.io.File
 import java.io.FileInputStream
@@ -35,10 +34,11 @@ class FileScannerPlugin : Plugin() {
     @PluginMethod
     fun scanDirectory(call: PluginCall) {
         if (!hasRequiredPermissions()) {
-            requestAllPermissions(call, "storage")
+            requestAllPermissions(call, "storagePermissionCallback")
             return
         }
-        val path = call.getString("path", Environment.getExternalStorageDirectory().absolutePath) ?: Environment.getExternalStorageDirectory().absolutePath
+        val path = call.getString("path", Environment.getExternalStorageDirectory().absolutePath)
+            ?: Environment.getExternalStorageDirectory().absolutePath
         val files = JSONArray()
         scanRecursive(File(path), files)
         val ret = JSObject()
@@ -49,7 +49,7 @@ class FileScannerPlugin : Plugin() {
     @PluginMethod
     fun scanRecentFiles(call: PluginCall) {
         if (!hasRequiredPermissions()) {
-            requestAllPermissions(call, "storage")
+            requestAllPermissions(call, "storagePermissionCallback")
             return
         }
         val maxFiles = call.getInt("maxFiles", 50) ?: 50
@@ -66,8 +66,8 @@ class FileScannerPlugin : Plugin() {
             call.reject("Path is required")
             return
         }
-        if (filePath.startsWith("content://") && !hasRequiredPermissions()) {
-            requestAllPermissions(call, "storage")
+        if (!hasRequiredPermissions()) {
+            requestAllPermissions(call, "storagePermissionCallback")
             return
         }
         try {
@@ -77,7 +77,8 @@ class FileScannerPlugin : Plugin() {
             if (filePath.startsWith("content://")) {
                 val uri = Uri.parse(filePath)
                 val resolver = bridge.context.contentResolver
-                val inputStream = resolver.openInputStream(uri) ?: run { call.reject("Cannot open content URI"); return }
+                val inputStream = resolver.openInputStream(uri)
+                    ?: run { call.reject("Cannot open content URI"); return }
                 bytes = inputStream.readBytes()
                 inputStream.close()
                 fileName = uri.lastPathSegment ?: "unknown"
@@ -104,21 +105,21 @@ class FileScannerPlugin : Plugin() {
         }
     }
 
-    override fun handlePermissionResult(requestCode: Int, permissionResult: PluginCall) {
-        super.handlePermissionResult(requestCode, permissionResult)
-        if (permissionResult == null) return
+    @PermissionCallback
+    fun storagePermissionCallback(call: PluginCall) {
         if (!hasRequiredPermissions()) {
-            permissionResult.reject("Storage permission not granted")
+            call.reject("Storage permission not granted")
             return
         }
-        when (permissionResult.methodName) {
-            "scanDirectory" -> scanDirectory(permissionResult)
-            "scanRecentFiles" -> scanRecentFiles(permissionResult)
-            "readFile" -> readFile(permissionResult)
-            else -> permissionResult.resolve()
+        when (call.methodName) {
+            "scanDirectory" -> scanDirectory(call)
+            "scanRecentFiles" -> scanRecentFiles(call)
+            "readFile" -> readFile(call)
+            else -> call.resolve()
         }
     }
 
+    @SuppressLint("MissingPermission")
     private fun scanRecursive(directory: File, files: JSONArray) {
         if (!directory.isDirectory) return
         val list = directory.listFiles() ?: return
@@ -143,11 +144,15 @@ class FileScannerPlugin : Plugin() {
         }
     }
 
+    @SuppressLint("MissingPermission")
     private fun queryMediaStore(uri: Uri, files: JSONArray, maxFiles: Int) {
         val resolver: ContentResolver = bridge.context.contentResolver
         var cursor: Cursor? = null
         try {
-            cursor = resolver.query(uri, null, null, null, "${MediaStore.MediaColumns.DATE_MODIFIED} DESC LIMIT $maxFiles")
+            cursor = resolver.query(
+                uri, null, null, null,
+                "${MediaStore.MediaColumns.DATE_MODIFIED} DESC LIMIT $maxFiles"
+            )
             cursor?.use { c ->
                 val nameIdx = c.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
                 val sizeIdx = c.getColumnIndex(MediaStore.MediaColumns.SIZE)
@@ -160,7 +165,11 @@ class FileScannerPlugin : Plugin() {
                     val mime = c.getString(mimeIdx) ?: "application/octet-stream"
                     val name = c.getString(nameIdx) ?: "unknown"
                     val ext = name.substringAfterLast('.', "").lowercase()
-                    val supportedExts = setOf("pdf", "docx", "doc", "txt", "jpg", "jpeg", "png", "gif", "mp4", "3gp", "webm")
+                    val supportedExts = setOf(
+                        "pdf", "docx", "doc", "txt",
+                        "jpg", "jpeg", "png", "gif",
+                        "mp4", "3gp", "webm"
+                    )
                     if (ext !in supportedExts) continue
                     val obj = JSObject().apply {
                         put("name", name)

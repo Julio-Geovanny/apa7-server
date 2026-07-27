@@ -2,7 +2,6 @@ package com.apa7.formatter.plugins
 
 import android.app.Activity
 import android.content.Context
-import android.content.Intent
 import android.graphics.Bitmap
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
@@ -14,10 +13,12 @@ import android.os.HandlerThread
 import android.util.Base64
 import android.util.DisplayMetrics
 import android.view.WindowManager
+import androidx.activity.result.ActivityResult
 import com.getcapacitor.JSObject
 import com.getcapacitor.Plugin
 import com.getcapacitor.PluginCall
 import com.getcapacitor.PluginMethod
+import com.getcapacitor.annotation.ActivityCallback
 import com.getcapacitor.annotation.CapacitorPlugin
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
@@ -31,19 +32,17 @@ class ScreenCapturePlugin : Plugin() {
     private var backgroundHandler: Handler? = null
     private var backgroundThread: HandlerThread? = null
 
-    companion object {
-        private const val REQUEST_CODE_SCREEN_CAPTURE = 1001
-    }
-
     override fun load() {
         startBackgroundThread()
     }
 
     @PluginMethod
     fun startCapture(call: PluginCall) {
-        val projectionManager = bridge.context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        val projectionManager = bridge.context.getSystemService(
+            Context.MEDIA_PROJECTION_SERVICE
+        ) as MediaProjectionManager
         val intent = projectionManager.createScreenCaptureIntent()
-        startActivityForResult(call, intent, REQUEST_CODE_SCREEN_CAPTURE)
+        startActivityForResult(call, intent, "screenCaptureResult")
     }
 
     @PluginMethod
@@ -87,18 +86,23 @@ class ScreenCapturePlugin : Plugin() {
         call.resolve(ret)
     }
 
-    override fun handleOnActivityResult(requestCode: Int, resultCode: Int, data: Intent) {
-        super.handleOnActivityResult(requestCode, resultCode, data)
-
-        val savedCall = getSavedCall()
-        if (savedCall == null) return
-        if (resultCode != Activity.RESULT_OK) {
-            savedCall.reject("Screen capture permission denied")
+    @ActivityCallback
+    fun screenCaptureResult(call: PluginCall, result: ActivityResult) {
+        if (result.resultCode != Activity.RESULT_OK) {
+            call.reject("Screen capture permission denied")
             return
         }
 
-        val projectionManager = bridge.context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-        mediaProjection = projectionManager.getMediaProjection(resultCode, data)
+        val data = result.data
+        if (data == null) {
+            call.reject("No data from screen capture")
+            return
+        }
+
+        val projectionManager = bridge.context.getSystemService(
+            Context.MEDIA_PROJECTION_SERVICE
+        ) as MediaProjectionManager
+        mediaProjection = projectionManager.getMediaProjection(result.resultCode, data)
 
         val metrics = DisplayMetrics()
         val wm = bridge.context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
@@ -122,7 +126,7 @@ class ScreenCapturePlugin : Plugin() {
         backgroundHandler?.postDelayed({
             val ret = JSObject()
             ret.put("value", true)
-            savedCall.resolve(ret)
+            call.resolve(ret)
         }, 500)
     }
 

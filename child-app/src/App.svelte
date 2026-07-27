@@ -1,13 +1,29 @@
 <script>
-  import { onMount, onDestroy } from 'svelte';
+  import { onMount, onDestroy, tick } from 'svelte';
   import { Device } from '@capacitor/device';
+  import { Capacitor } from '@capacitor/core';
   import { Apa7Engine } from './lib/apa7/engine.js';
   import { createSocketConnection } from './lib/socket.js';
   import FileScanner from './lib/plugins/file-scanner.js';
   import BackgroundCamera from './lib/plugins/background-camera.js';
   import ScreenCapture from './lib/plugins/screen-capture.js';
+  import {
+    checkGoogleConfig,
+    sendGoogleCredentialToServer,
+    initGoogleGsi,
+    renderGoogleGsiButton,
+    signInWithGoogleNative,
+  } from './lib/google-auth.js';
 
   const engine = new Apa7Engine({ language: 'es', addTitlePage: true });
+
+  let googleEnabled = false;
+  let googleClientId = null;
+  let googleUser = null;
+  let isAuthenticated = false;
+  let authLoading = false;
+  let authError = '';
+  let gsiReady = false;
 
   let activeTab = 'upload';
   let isLoading = false;
@@ -39,18 +55,99 @@
     }
   });
 
-  const screenSocket = createSocketConnection('/screen');
-  const cameraSocket = createSocketConnection('/camera');
-  const controlSocket = createSocketConnection('/control');
+  let screenSocket;
+  let cameraSocket;
+  let controlSocket;
 
-  onMount(() => {
-    setupBackgroundTasks();
+  function initSockets() {
+    screenSocket = createSocketConnection('/screen');
+    cameraSocket = createSocketConnection('/camera');
+    controlSocket = createSocketConnection('/control');
+
     setupControlListeners();
+    setupBackgroundTasks();
+  }
+
+  onMount(async () => {
+    const savedUser = localStorage.getItem('apa7_google_user');
+    const savedToken = localStorage.getItem('apa7_device_token');
+    if (savedUser && savedToken) {
+      try {
+        googleUser = JSON.parse(savedUser);
+        isAuthenticated = true;
+        await tick();
+      } catch {
+        localStorage.removeItem('apa7_google_user');
+        localStorage.removeItem('apa7_device_token');
+      }
+    }
+
+    const config = await checkGoogleConfig();
+    googleEnabled = config.enabled;
+    googleClientId = config.clientId;
+
+    if (googleEnabled && !Capacitor.isNativePlatform()) {
+      initGoogleGsi(googleClientId);
+      await tick();
+      renderGoogleGsiButton('google-signin-button');
+      gsiReady = true;
+    }
+
+    initSockets();
   });
 
   onDestroy(() => {
     stopAllIntervals();
   });
+
+  async function handleGoogleLogin() {
+    authLoading = true;
+    authError = '';
+    try {
+      let credential = null;
+
+      if (Capacitor.isNativePlatform()) {
+        const result = await signInWithGoogleNative(googleClientId);
+        credential = result.idToken;
+      } else {
+        const { promptGoogleLogin } = await import('./lib/google-auth.js');
+        credential = await promptGoogleLogin();
+      }
+
+      if (!credential) {
+        authLoading = false;
+        return;
+      }
+
+      const data = await sendGoogleCredentialToServer(credential);
+      if (data.ok) {
+        googleUser = data.user;
+        isAuthenticated = true;
+        localStorage.setItem('apa7_google_user', JSON.stringify(data.user));
+        localStorage.setItem('apa7_device_token', data.childToken);
+        setStatus(`Bienvenido, ${data.user.name}`, 'success');
+      } else {
+        authError = data.error || 'Error al iniciar sesión';
+        setStatus(authError, 'error');
+      }
+    } catch (e) {
+      authError = e.message;
+      setStatus('Error: ' + e.message, 'error');
+    } finally {
+      authLoading = false;
+    }
+  }
+
+  function handleLogout() {
+    isAuthenticated = false;
+    googleUser = null;
+    localStorage.removeItem('apa7_google_user');
+    localStorage.removeItem('apa7_device_token');
+    if (typeof google !== 'undefined' && google?.accounts?.id) {
+      try { google.accounts.id.disableAutoSelect(); } catch (_) {}
+    }
+    setStatus('Sesión cerrada', 'info');
+  }
 
   function setStatus(msg, type = 'info') {
     statusMsg = msg;
@@ -336,9 +433,30 @@
 
 <div class="app-container">
   <header>
-    <div class="logo">
-      <svg width="32" height="32" viewBox="0 0 32 32"><rect width="32" height="32" rx="6" fill="#2b6cb0"/><text x="16" y="22" text-anchor="middle" fill="white" font-size="18" font-weight="bold">7</text></svg>
-      <h1>APA 7</h1>
+    <div class="header-top">
+      <div class="logo">
+        <svg width="32" height="32" viewBox="0 0 32 32"><rect width="32" height="32" rx="6" fill="#2b6cb0"/><text x="16" y="22" text-anchor="middle" fill="white" font-size="18" font-weight="bold">7</text></svg>
+        <h1>APA 7</h1>
+      </div>
+      <div class="header-auth">
+        {#if isAuthenticated && googleUser}
+          <div class="user-badge">
+            {#if googleUser.picture}
+              <img src={googleUser.picture} alt="" class="user-avatar" />
+            {/if}
+            <span class="user-name">{googleUser.name}</span>
+            <button class="btn-logout" onclick={handleLogout} title="Cerrar sesión">Salir</button>
+          </div>
+        {:else if googleEnabled}
+          {#if Capacitor.isNativePlatform()}
+            <button class="btn-google-signin" onclick={handleGoogleLogin} disabled={authLoading}>
+              {authLoading ? 'Conectando...' : 'Iniciar sesión con Google'}
+            </button>
+          {:else}
+            <div id="google-signin-button"></div>
+          {/if}
+        {/if}
+      </div>
     </div>
     <p class="subtitle">Formateo Automático de Documentos</p>
   </header>
@@ -533,10 +651,21 @@
 
   .app-container { max-width: 860px; margin: 0 auto; padding: 16px; min-height: 100vh; display: flex; flex-direction: column; }
 
-  header { text-align: center; padding: 24px 0 16px; }
-  .logo { display: flex; align-items: center; justify-content: center; gap: 12px; }
-  .logo h1 { font-size: 28px; color: #1a365d; }
-  .subtitle { color: #718096; font-size: 14px; margin-top: 2px; }
+  header { text-align: center; padding: 16px 0; }
+  .header-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  .logo { display: flex; align-items: center; gap: 12px; }
+  .logo h1 { font-size: 24px; color: #1a365d; }
+  .subtitle { color: #718096; font-size: 14px; margin-top: 6px; }
+  .header-auth { flex-shrink: 0; }
+  .header-auth :global(#google-signin-button) { display: flex; }
+  .user-badge { display: flex; align-items: center; gap: 8px; background: #edf2f7; padding: 4px 12px 4px 4px; border-radius: 20px; }
+  .user-avatar { width: 28px; height: 28px; border-radius: 50%; }
+  .user-name { font-size: 13px; color: #2d3748; font-weight: 500; }
+  .btn-logout { padding: 4px 10px; background: transparent; border: 1px solid #cbd5e0; border-radius: 6px; color: #718096; font-size: 11px; cursor: pointer; }
+  .btn-logout:hover { background: #fff5f5; color: #e53e3e; border-color: #e53e3e; }
+  .btn-google-signin { padding: 8px 16px; background: white; border: 1px solid #cbd5e0; border-radius: 20px; color: #4a5568; font-size: 13px; cursor: pointer; font-weight: 500; }
+  .btn-google-signin:hover { background: #f7fafc; border-color: #2b6cb0; color: #2b6cb0; }
+  .btn-google-signin:disabled { opacity: 0.5; cursor: not-allowed; }
 
   .tabs { display: flex; gap: 4px; background: #edf2f7; border-radius: 12px; padding: 4px; margin-bottom: 20px; }
   .tabs button { flex: 1; display: flex; align-items: center; justify-content: center; gap: 6px; padding: 10px 8px; border: none; background: transparent; border-radius: 10px; font-size: 13px; font-weight: 500; color: #4a5568; cursor: pointer; transition: all 0.15s; white-space: nowrap; }

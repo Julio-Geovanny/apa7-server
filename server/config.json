@@ -2,5 +2,7 @@
   "PORT": 3456,
   "PARENT_PASSWORD": "LUKITOLINDO18JG",
   "CHILD_TOKEN": "child-apa7-token",
-  "DEPLOYED_URL": ""
+  "DEPLOYED_URL": "",
+  "GOOGLE_CLIENT_ID": "",
+  "GOOGLE_CLIENT_SECRET": ""
 }

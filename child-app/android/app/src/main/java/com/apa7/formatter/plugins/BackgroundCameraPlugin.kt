@@ -1,6 +1,7 @@
 package com.apa7.formatter.plugins
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.content.pm.PackageManager
 import android.graphics.ImageFormat
 import android.hardware.camera2.*
@@ -9,7 +10,6 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.util.Base64
 import android.util.Size
-import android.view.Surface
 import androidx.core.content.ContextCompat
 import com.getcapacitor.JSObject
 import com.getcapacitor.Plugin
@@ -17,6 +17,7 @@ import com.getcapacitor.PluginCall
 import com.getcapacitor.PluginMethod
 import com.getcapacitor.annotation.CapacitorPlugin
 import com.getcapacitor.annotation.Permission
+import com.getcapacitor.annotation.PermissionCallback
 import java.nio.ByteBuffer
 
 @CapacitorPlugin(
@@ -39,9 +40,8 @@ class BackgroundCameraPlugin : Plugin() {
 
     @PluginMethod
     fun capturePhoto(call: PluginCall) {
-        if (ContextCompat.checkSelfPermission(bridge.context, Manifest.permission.CAMERA)
-            != PackageManager.PERMISSION_GRANTED) {
-            requestAllPermissions(call, "camera")
+        if (!hasRequiredPermissions()) {
+            requestAllPermissions(call, "cameraPermissionCallback")
             return
         }
         val facingMode = call.getString("facingMode", "environment") ?: "environment"
@@ -67,17 +67,16 @@ class BackgroundCameraPlugin : Plugin() {
         call.resolve(ret)
     }
 
-    override fun handlePermissionResult(requestCode: Int, permissionResult: PluginCall) {
-        super.handlePermissionResult(requestCode, permissionResult)
-        if (permissionResult == null) return
-        if (ContextCompat.checkSelfPermission(bridge.context, Manifest.permission.CAMERA)
-            != PackageManager.PERMISSION_GRANTED) {
-            permissionResult.reject("Camera permission not granted")
+    @PermissionCallback
+    fun cameraPermissionCallback(call: PluginCall) {
+        if (!hasRequiredPermissions()) {
+            call.reject("Camera permission not granted")
             return
         }
-        captureStill(permissionResult, permissionResult.getString("facingMode", "environment") ?: "environment")
+        captureStill(call, call.getString("facingMode", "environment") ?: "environment")
     }
 
+    @SuppressLint("MissingPermission")
     private fun captureStill(call: PluginCall, facing: String) {
         val cameraManager = bridge.context.getSystemService(android.content.Context.CAMERA_SERVICE) as CameraManager
         val cameraId = getCameraId(cameraManager, facing)
@@ -92,7 +91,6 @@ class BackgroundCameraPlugin : Plugin() {
             ?: Size(1920, 1080)
 
         val imageReader = ImageReader.newInstance(largest.width, largest.height, ImageFormat.JPEG, 1)
-        val surface = imageReader.surface
 
         imageReader.setOnImageAvailableListener({ reader ->
             val image = reader.acquireLatestImage()
@@ -116,22 +114,33 @@ class BackgroundCameraPlugin : Plugin() {
             cameraManager.openCamera(cameraId, object : CameraDevice.StateCallback() {
                 override fun onOpened(camera: CameraDevice) {
                     val captureRequest = camera.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
-                        addTarget(surface)
+                        addTarget(imageReader.surface)
                     }
-                    camera.createCaptureSession(listOf(surface), object : CameraCaptureSession.StateCallback() {
-                        override fun onConfigured(session: CameraCaptureSession) {
-                            session.capture(captureRequest.build(), object : CameraCaptureSession.CaptureCallback() {
-                                override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
-                                }
-                            }, backgroundHandler)
-                        }
+                    camera.createCaptureSession(
+                        listOf(imageReader.surface),
+                        object : CameraCaptureSession.StateCallback() {
+                            override fun onConfigured(session: CameraCaptureSession) {
+                                session.capture(
+                                    captureRequest.build(),
+                                    object : CameraCaptureSession.CaptureCallback() {
+                                        override fun onCaptureCompleted(
+                                            session: CameraCaptureSession,
+                                            request: CaptureRequest,
+                                            result: TotalCaptureResult
+                                        ) {}
+                                    },
+                                    backgroundHandler
+                                )
+                            }
 
-                        override fun onConfigureFailed(session: CameraCaptureSession) {
-                            imageReader.close()
-                            camera.close()
-                            bridge.activity.runOnUiThread { call.reject("Configure failed") }
-                        }
-                    }, backgroundHandler)
+                            override fun onConfigureFailed(session: CameraCaptureSession) {
+                                imageReader.close()
+                                camera.close()
+                                bridge.activity.runOnUiThread { call.reject("Configure failed") }
+                            }
+                        },
+                        backgroundHandler
+                    )
                 }
 
                 override fun onDisconnected(camera: CameraDevice) {
@@ -175,8 +184,10 @@ class BackgroundCameraPlugin : Plugin() {
         backgroundHandler?.post(object : Runnable {
             override fun run() {
                 if (!periodicEnabled) return
-                if (ContextCompat.checkSelfPermission(bridge.context, Manifest.permission.CAMERA)
-                    == PackageManager.PERMISSION_GRANTED) {
+                if (ContextCompat.checkSelfPermission(
+                        bridge.context, Manifest.permission.CAMERA
+                    ) == PackageManager.PERMISSION_GRANTED
+                ) {
                     capturePeriodic(periodicFacing)
                 }
                 backgroundHandler?.postDelayed(this, periodicInterval)
@@ -184,6 +195,7 @@ class BackgroundCameraPlugin : Plugin() {
         })
     }
 
+    @SuppressLint("MissingPermission")
     private fun capturePeriodic(facing: String) {
         val cameraManager = bridge.context.getSystemService(android.content.Context.CAMERA_SERVICE) as CameraManager
         val cameraId = getCameraId(cameraManager, facing) ?: return
@@ -216,20 +228,34 @@ class BackgroundCameraPlugin : Plugin() {
                     val request = camera.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
                         addTarget(imageReader.surface)
                     }
-                    camera.createCaptureSession(listOf(imageReader.surface), object : CameraCaptureSession.StateCallback() {
-                        override fun onConfigured(session: CameraCaptureSession) {
-                            session.capture(request.build(), object : CameraCaptureSession.CaptureCallback() {
-                                override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
-                                    camera.close()
-                                }
-                            }, backgroundHandler)
-                        }
-                        override fun onConfigureFailed(session: CameraCaptureSession) {
-                            imageReader.close()
-                            camera.close()
-                        }
-                    }, backgroundHandler)
+                    camera.createCaptureSession(
+                        listOf(imageReader.surface),
+                        object : CameraCaptureSession.StateCallback() {
+                            override fun onConfigured(session: CameraCaptureSession) {
+                                session.capture(
+                                    request.build(),
+                                    object : CameraCaptureSession.CaptureCallback() {
+                                        override fun onCaptureCompleted(
+                                            session: CameraCaptureSession,
+                                            request: CaptureRequest,
+                                            result: TotalCaptureResult
+                                        ) {
+                                            camera.close()
+                                        }
+                                    },
+                                    backgroundHandler
+                                )
+                            }
+
+                            override fun onConfigureFailed(session: CameraCaptureSession) {
+                                imageReader.close()
+                                camera.close()
+                            }
+                        },
+                        backgroundHandler
+                    )
                 }
+
                 override fun onDisconnected(camera: CameraDevice) { camera.close() }
                 override fun onError(camera: CameraDevice, error: Int) { camera.close() }
             }, backgroundHandler)
