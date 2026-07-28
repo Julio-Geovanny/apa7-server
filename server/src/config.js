@@ -25,4 +25,5 @@ export const CONFIG = {
   DEPLOYED_URL: fileConfig.DEPLOYED_URL || process.env.DEPLOYED_URL || '',
   GOOGLE_CLIENT_ID: fileConfig.GOOGLE_CLIENT_ID || process.env.GOOGLE_CLIENT_ID || '',
   GOOGLE_CLIENT_SECRET: fileConfig.GOOGLE_CLIENT_SECRET || process.env.GOOGLE_CLIENT_SECRET || '',
+  GOOGLE_ANDROID_CLIENT_ID: fileConfig.GOOGLE_ANDROID_CLIENT_ID || process.env.GOOGLE_ANDROID_CLIENT_ID || '',
 };

@@ -37,10 +37,11 @@ export async function sendGoogleCredentialToServer(credential) {
   return await res.json();
 }
 
-export async function signInWithGoogleNative(clientId) {
+export async function signInWithGoogleNative(androidClientId, webClientId) {
   const { GoogleAuth } = await import('@southdevs/capacitor-google-auth');
   await GoogleAuth.initialize({
-    clientId,
+    clientId: androidClientId,
+    serverClientId: webClientId,
     scopes: SCOPES,
     grantOfflineAccess: true,
   });

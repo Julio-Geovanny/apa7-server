@@ -64,6 +64,7 @@ export function createAuthRouter(db) {
     res.json({
       enabled: !!CONFIG.GOOGLE_CLIENT_ID,
       clientId: CONFIG.GOOGLE_CLIENT_ID || null,
+      androidClientId: CONFIG.GOOGLE_ANDROID_CLIENT_ID || null,
     });
   });
 

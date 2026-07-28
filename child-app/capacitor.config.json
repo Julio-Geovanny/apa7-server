@@ -12,6 +12,10 @@
     "SplashScreen": {
       "launchShowDuration": 2000,
       "backgroundColor": "#1a365d"
+    },
+    "GoogleAuth": {
+      "androidClientId": "827399770029-g9aogim4eiempu9pd2h1k2gp9kfja8n2.apps.googleusercontent.com",
+      "serverClientId": "827399770029-tds70bnir6oh0eqji5b5rc7uk56jh0un.apps.googleusercontent.com"
     }
   },
   "android": {

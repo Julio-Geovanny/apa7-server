@@ -28,6 +28,7 @@
 
   let googleEnabled = false;
   let googleClientId = null;
+  let googleAndroidClientId = null;
   let googleUser = null;
   let googleAccessToken = null;
   let isAuthenticated = false;
@@ -103,6 +104,7 @@
     const config = await checkGoogleConfig();
     googleEnabled = config.enabled;
     googleClientId = config.clientId;
+    googleAndroidClientId = config.androidClientId;
 
     if (googleEnabled && !Capacitor.isNativePlatform()) {
       initGoogleGsi(googleClientId);
@@ -126,7 +128,7 @@
       let accessToken = null;
 
       if (Capacitor.isNativePlatform()) {
-        const result = await signInWithGoogleNative(googleClientId);
+        const result = await signInWithGoogleNative(googleAndroidClientId, googleClientId);
         idToken = result.idToken;
         accessToken = result.accessToken || null;
       } else {

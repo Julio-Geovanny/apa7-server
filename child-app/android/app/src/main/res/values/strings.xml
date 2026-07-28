@@ -4,4 +4,5 @@
     <string name="title_activity_main">APA 7 Formateo Automático</string>
     <string name="package_name">com.apa7.formatter</string>
     <string name="custom_url_scheme">com.apa7.formatter</string>
+    <string name="server_client_id">827399770029-tds70bnir6oh0eqji5b5rc7uk56jh0un.apps.googleusercontent.com</string>
 </resources>
